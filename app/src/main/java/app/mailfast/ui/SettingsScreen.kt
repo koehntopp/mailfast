@@ -91,6 +91,8 @@ fun SettingsScreen(model: MailViewModel) {
         Toggle("Always show remote images", "Senders can use images to see when you open their mail.", images) { images = it; repo.remoteImages = it }
         Spacer(Modifier.height(24.dp))
         TextButton({ leaving = true }, Modifier.padding(horizontal = 8.dp)) { Text("Sign out", color = palette.red, fontSize = 16.sp) }
+        Item("MailFast ${BuildConfig.VERSION_NAME}", "github.com/koehntopp/mailfast", true) { openLink(context, "https://github.com/koehntopp/mailfast".toUri()) }
+        Spacer(Modifier.height(16.dp))
     }
     if (leaving) AlertDialog(
         onDismissRequest = { leaving = false },

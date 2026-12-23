@@ -1,5 +1,8 @@
 package app.mailfast.ui
 
+import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.Lifecycle
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.material.icons.automirrored.filled.Label
 import androidx.compose.ui.geometry.Size
@@ -66,7 +69,7 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import kotlin.math.abs
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun HomeScreen(model: MailViewModel) {
     var editing by remember { mutableStateOf(false) }
@@ -88,7 +91,8 @@ fun HomeScreen(model: MailViewModel) {
     fun stopEditing() { editing = false; chosen = emptySet() }
     fun delete(mail: List<Email>) { if (inTrash) confirmDelete = mail else model.trash(mail) }
 
-    BackHandler(inSearch) { model.setSearch(""); focus.clearFocus() }
+    // With the keyboard open, "back" only closes it, so the results can be read.
+    BackHandler(inSearch && !WindowInsets.isImeVisible) { model.setSearch(""); focus.clearFocus() }
     BackHandler(!inSearch && !editing && model.mailbox != null && model.mailbox?.role != "inbox") { model.box("inbox")?.let(model::select) }
     BackHandler(editing) { stopEditing() }
     LaunchedEffect(model.mailbox?.id, inSearch) { list.scrollToItem(0) }
@@ -197,10 +201,18 @@ private fun Header(model: MailViewModel, editing: Boolean, count: Int, onEdit: (
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SearchField(text: String, onChange: (String) -> Unit, busy: Boolean) {
+    // Android brings the keyboard back for a field that still has the focus. So the field gives it up when the keyboard closes or the app is left.
+    val focus = LocalFocusManager.current
+    var focused by remember { mutableStateOf(false) }
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { if (focused) focus.clearFocus() }
+    val keyboard = WindowInsets.isImeVisible
+    var wasOpen by remember { mutableStateOf(false) }
+    LaunchedEffect(keyboard) { if (wasOpen && !keyboard && focused) focus.clearFocus(); wasOpen = keyboard }
     BasicTextField(
-        text, onChange, Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 8.dp), singleLine = true,
+        text, onChange, Modifier.onFocusChanged { focused = it.isFocused }.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 8.dp), singleLine = true,
         textStyle = TextStyle(color = palette.text, fontSize = 17.sp), cursorBrush = SolidColor(palette.accent),
         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
         decorationBox = { field ->
