@@ -69,3 +69,7 @@ you try the app without an account:
 
 The mock server is not Fastmail, and a test that passes against it proves only so much. The app has run on an emulator and on one
 Pixel. No other phone has been tried.
+
+## Licence
+
+MIT. See [LICENSE](LICENSE).
