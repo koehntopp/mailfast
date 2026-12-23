@@ -31,6 +31,7 @@ What was decided for MailFast, why, and what was turned down. Read the records t
 | 24 | [Rows with a coloured bar and a small sender picture](0024-list-rows.md) | owner |
 | 25 | [Labels stand at the end of the preview line](0025-labels-in-the-list.md) | owner |
 | 26 | [GitHub builds, signs and publishes releases](0026-releases.md) | owner |
+| 27 | [Take what other apps share](0027-share-sheet.md) | both |
 
 "Owner" means the owner asked for it. "Building" means it was chosen while building and nobody has argued it out. "Both" means the
 owner set the goal and the method was chosen while building.

@@ -10,7 +10,7 @@ Android installs an update only if it has the same key as the app it replaces. U
 ## Decision
 
 A tag such as `v1.14` starts `.github/workflows/release.yml`. It checks that the tag matches the version, runs the tests, builds, signs, checks the signature
-and publishes the APK with the notes from `docs/releases`. The first release is 1.14; the numbers go on from the private versions.
+and publishes the APK with the notes from `docs/releases`. The owner wants every release to list its changes there. The first release is 1.14; the numbers go on from the private versions.
 
 Releases have a key of their own. GitHub keeps it as a secret, and the owner keeps the original outside the repository. Its SHA-256 begins `192aab96`. Local builds still use the debug key.
 

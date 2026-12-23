@@ -7,6 +7,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
+import android.widget.Toast
 import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -70,6 +71,10 @@ class MainActivity : ComponentActivity() {
     private fun handle(intent: Intent) {
         intent.getStringExtra(EMAIL_ID)?.let { model.openFromOutside(it); return }
         intent.data?.takeIf { it.scheme == OAuth.REDIRECT.substringBefore(':') }?.let { model.finishSignIn(it); return }
+        Shared.of(this, intent)?.let {
+            if (model.repo.engine.value != null) model.receive(it) else Toast.makeText(this, "Sign in to MailFast first, then share again.", Toast.LENGTH_LONG).show()
+            return
+        }
         val link = intent.data?.takeIf { it.scheme == "mailto" } ?: return
         if (model.repo.engine.value == null) return
         val (to, params) = link.encodedSchemeSpecificPart.split("?", limit = 2).let { it[0] to it.getOrNull(1).orEmpty() }
@@ -115,6 +120,13 @@ private fun Root(model: MailViewModel) {
         Overlay(model.pdf) { PdfScreen(model, it) }
         Overlay(if (model.showSettings) Unit else null) { SettingsScreen(model) }
         Overlay(model.draft, key = { Unit }, fromBottom = true) { ComposeScreen(model, it) }
+        model.waiting?.let { s -> if (!model.sending) AlertDialog(
+            onDismissRequest = { model.waiting = null },
+            title = { Text("You are already writing a message") },
+            text = { Text("Add what you shared to it, or discard it and start a new one?") },
+            confirmButton = { TextButton({ model.waiting = null; model.add(s) }) { Text("Add") } },
+            dismissButton = { TextButton({ model.waiting = null; model.start(s) }) { Text("Discard and start new", color = palette.red) } },
+        ) }
         SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = if (covered) 60.dp else 84.dp).imePadding())
     } }
 }

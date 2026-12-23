@@ -199,7 +199,44 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
 
     // Writing
 
+    /** Files on their way to Fastmail for the message being written. */
+    var uploading by mutableStateOf(0)
+        private set
+    private var uploads = Job()
+
+    fun attach(files: List<Uri>) {
+        val mine = uploads
+        for (uri in files) viewModelScope.launch(mine) {
+            uploading++
+            try {
+                val a = repo.engine.value?.let { upload(getApplication(), it.client, uri) } ?: return@launch
+                draft?.let { edit(it.copy(attachments = it.attachments + a)) }
+            } catch (e: IOException) { notices.trySend(Notice("Could not attach the file. ${explain(e)}")) } finally { uploading-- }
+        }
+    }
+
+    /** A share that arrived while another message was being written. The person decides what happens to it. */
+    var waiting by mutableStateOf<Shared?>(null)
+
+    fun receive(s: Shared) {
+        if (s.isEmpty) { notices.trySend(Notice("There was nothing in this that can be sent.")); return }
+        if (sending || (draft != null && draft != Draft())) waiting = s else start(s)
+    }
+
+    fun start(s: Shared) {
+        edit(null)
+        compose(s.draft)
+        attach(s.files)
+    }
+
+    fun add(s: Shared) {
+        edit(s.addTo(draft ?: Draft()))
+        attach(s.files)
+    }
+
     fun edit(d: Draft?) {
+        // What is still on its way belongs to the old message and must not land in the next one.
+        if (d == null) { uploads.cancel(); uploads = Job() }
         draft = d
         draftJob?.cancel()
         draftJob = viewModelScope.launch(Dispatchers.IO) {
@@ -265,6 +302,7 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
                 engine.send(d, from)
                 edit(null)
                 notices.trySend(Notice("Sent"))
+                waiting?.let { waiting = null; start(it) } // the way is free now
                 d.answers?.let { id -> withContext(Dispatchers.IO) { repo.perform(MailOp.Keyword("\$answered", true), listOf(id)) } }
                 repo.syncSoon()
             } catch (e: IOException) {
@@ -302,7 +340,7 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
     fun finishSignIn(answer: Uri) = signInStep { repo.finishSignIn(answer); identities = store.identities }
 
     fun signedOut() {
-        openId = null; pdf = null; showSettings = false; draft = null; query = ""; results = emptyList(); emails = emptyList(); mailbox = null
+        openId = null; pdf = null; showSettings = false; uploads.cancel(); uploads = Job(); waiting = null; draft = null; query = ""; results = emptyList(); emails = emptyList(); mailbox = null
         identities = emptyList(); favourites = 0; selected.value = null
     }
 

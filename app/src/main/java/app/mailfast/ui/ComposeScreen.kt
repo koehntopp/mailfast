@@ -1,8 +1,5 @@
 package app.mailfast.ui
 
-import android.content.Context
-import android.net.Uri
-import android.provider.OpenableColumns
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -41,30 +38,20 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.mailfast.MailViewModel
-import app.mailfast.Notice
 import app.mailfast.core.Address
-import app.mailfast.core.Attachment
 import app.mailfast.core.Draft
-import app.mailfast.core.JmapClient
 import app.mailfast.core.People
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import okhttp3.MediaType.Companion.toMediaTypeOrNull
-import okhttp3.RequestBody
-import okio.BufferedSink
-import okio.source
-import java.io.IOException
 
 @Composable
 fun ComposeScreen(model: MailViewModel, draft: Draft) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     // With complete recipients the message comes next. A half-typed one, say after signing in, is continued.
     val replying = remember { !Address.parse(draft.to).isNullOrEmpty() }
     var asking by remember { mutableStateOf(false) }
     var copies by remember { mutableStateOf(draft.cc.isNotEmpty() || draft.bcc.isNotEmpty()) }
-    var uploading by remember { mutableIntStateOf(0) }
     var fromMenu by remember { mutableStateOf(false) }
     var people by remember { mutableStateOf(People.NONE) }
     val contactsVersion by model.repo.contactsVersion.collectAsState()
@@ -79,14 +66,7 @@ fun ComposeScreen(model: MailViewModel, draft: Draft) {
     BackHandler { if (!model.sending) close() }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-        for (uri in uris) scope.launch {
-            uploading++
-            try {
-                val a = model.repo.engine.value?.let { upload(context, it.client, uri) }
-                if (a != null) change { it.copy(attachments = it.attachments + a) }
-            } catch (e: IOException) { model.notices.trySend(Notice("Could not attach the file. ${MailViewModel.explain(e)}")) }
-            finally { uploading-- }
-        }
+        model.attach(uris)
     }
 
     Column(Modifier.fillMaxSize().background(palette.background).windowInsetsPadding(WindowInsets.safeDrawing)) {
@@ -94,7 +74,7 @@ fun ComposeScreen(model: MailViewModel, draft: Draft) {
             BarButton(Icons.Default.Close, "Close") { if (!model.sending) close() }
             Spacer(Modifier.weight(1f))
             BarButton(Icons.Default.AttachFile, "Attach files") { picker.launch(arrayOf("*/*")) }
-            if (model.sending || uploading > 0) Box(Modifier.size(48.dp), Alignment.Center) { CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp) }
+            if (model.sending || model.uploading > 0) Box(Modifier.size(48.dp), Alignment.Center) { CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp) }
             else BarButton(Icons.AutoMirrored.Filled.Send, "Send") { model.send() }
         }
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
@@ -175,15 +155,4 @@ private fun Recipients(label: String, text: String, people: People, allowContact
         if (allowContacts != null) Text("Look in your Fastmail contacts too. Tap to sign in again and allow it.",
             Modifier.fillMaxWidth().clickable(onClick = allowContacts).padding(horizontal = 16.dp, vertical = 12.dp), palette.accent, fontSize = 14.sp)
     }
-}
-
-private suspend fun upload(context: Context, client: JmapClient, uri: Uri): Attachment = withContext(Dispatchers.IO) {
-    val resolver = context.contentResolver
-    val name = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null } ?: "attachment"
-    client.upload(name, object : RequestBody() {
-        override fun contentType() = resolver.getType(uri)?.toMediaTypeOrNull() ?: "application/octet-stream".toMediaTypeOrNull()
-        override fun writeTo(sink: BufferedSink) {
-            (resolver.openInputStream(uri) ?: throw IOException("The file cannot be read.")).source().use { sink.writeAll(it) }
-        }
-    })
 }

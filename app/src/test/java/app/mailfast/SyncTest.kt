@@ -1,6 +1,8 @@
 package app.mailfast
 
 import android.app.Application
+import android.content.Intent
+import android.net.Uri
 import androidx.test.core.app.ApplicationProvider
 import androidx.compose.ui.graphics.asAndroidBitmap
 import app.mailfast.background.Notifications
@@ -143,6 +145,20 @@ class SyncTest {
         assertEquals(2, downloads())
         attachments.clear()
         assertFalse(attachments.isHere(all[0]))
+    }
+
+    @Test fun sharesBecomeDraftsButNeverWithOurOwnFiles() {
+        val context = ApplicationProvider.getApplicationContext<Application>()
+        val own = context.packageName
+        fun share(vararg files: String) = Shared.of(context, Intent(Intent.ACTION_SEND_MULTIPLE).putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(files.map(Uri::parse))))!!
+        val page = Shared.of(context, Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_SUBJECT, "A\npage").putExtra(Intent.EXTRA_TEXT, "https://example.com"))!!
+        assertEquals(Draft(subject = "A page", text = "https://example.com"), page.draft)
+        assertEquals(listOf("content://photos/1", "content://photos/2"), share("content://photos/1", "content://photos/2", "content://photos/1").files.map { it.toString() })
+        assertTrue(share("file:///data/data/$own/databases/mail", "content://$own.files/attachments/a", "content://0@$own.files/attachments/a").isEmpty)
+        assertNull("an old share", Shared.of(context, Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_TEXT, "x").addFlags(Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY)))
+        assertNull(Shared.of(context, Intent(Intent.ACTION_MAIN)))
+        val old = Draft(to = "a@example.com", subject = "Mine", text = "Hello")
+        assertEquals(old.copy(text = "Hello\n\nhttps://example.com"), page.addTo(old))
     }
 
     @Test fun aRowShowsOnlyLabelsThatSaySomething() = runBlocking {

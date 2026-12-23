@@ -51,6 +51,10 @@ The code is in `core/OAuth.kt` and follows [Fastmail's rules for apps](https://w
 Type part of a name, address, nickname or company in the "To" field. The app looks in your Fastmail contacts and among the people in
 your recent mail. Both are on the phone, so this works offline. It does not touch the phone's own address book.
 
+## Sharing to MailFast
+
+MailFast is in Android's share sheet. Share a link, a text or files from another app, and a new message opens with them. Nothing is sent until you tap "Send".
+
 ## PDFs
 
 Below its text, a message shows the first page of an attached PDF. Tap it to read the whole file, search it or copy from it. The file is read by a separate
@@ -87,7 +91,7 @@ You need the Android SDK, version 37, and JDK 17 or later.
 The app is then in `app/build/outputs/apk/release`. The build signs it with the debug key of your computer. Use your own key
 before you give it to anyone. Android will not install your copy over a released one, because the keys differ.
 
-To publish a version, raise `versionCode` and `versionName`, write `docs/releases/<version>.md`, and push a tag such as `v1.14`. GitHub then runs the
+To publish a version, raise `versionCode` and `versionName`, list the changes in `docs/releases/<version>.md`, and push a tag such as `v1.14`. GitHub then runs the
 tests, builds and signs the app, and publishes it.
 
 Gradle cannot lock files on some network shares. If your copy lives on one, add these lines to `gradle.properties`, with folders
@@ -101,7 +105,7 @@ on a local disk:
 
     ./gradlew :app:testDebugUnitTest
 
-The 29 tests run the real sync code against `tools/mock_jmap.py`, a small mail server that needs `python3`. The same server lets
+The 30 tests run the real sync code against `tools/mock_jmap.py`, a small mail server that needs `python3`. The same server lets
 you try the app without an account:
 
 1. Run `python3 tools/mock_jmap.py`.
