@@ -88,17 +88,19 @@ class JmapClient(val auth: Auth, @Volatile var session: JSONObject? = null) {
         val account = s.optJSONObject("primaryAccounts")?.str("urn:ietf:params:jmap:mail")
             ?: throw IOException("This account has no access to mail.")
         JSONObject().put("accountId", account).put("username", s.optString("username")).also { small ->
+            small.putOpt("contactsId", s.optJSONObject("primaryAccounts")?.str(CONTACTS))
             for (k in listOf("apiUrl", "downloadUrl", "uploadUrl", "eventSourceUrl")) small.put(k, s.getString(k))
             session = small
         }
     }
 
-    suspend fun call(vararg calls: MethodCall, submission: Boolean = false): Results {
+    suspend fun call(vararg calls: MethodCall, submission: Boolean = false, contacts: Boolean = false): Results {
         val s = session()
-        val using = mutableListOf("urn:ietf:params:jmap:core", "urn:ietf:params:jmap:mail")
+        val using = mutableListOf("urn:ietf:params:jmap:core", if (contacts) CONTACTS else "urn:ietf:params:jmap:mail")
+        val account = if (contacts) s.str("contactsId") ?: throw MethodError("noContacts", "This sign-in has no access to contacts.") else s.getString("accountId")
         if (submission) using += "urn:ietf:params:jmap:submission"
         val body = JSONObject().put("using", JSONArray(using)).put("methodCalls", JSONArray(calls.map {
-            JSONArray().put(it.name).put(it.args.put("accountId", s.getString("accountId"))).put(it.id)
+            JSONArray().put(it.name).put(it.args.put("accountId", account)).put(it.id)
         }))
         val request = request(s.getString("apiUrl")).post(body.toString().toRequestBody("application/json".toMediaTypeOrNull())).build()
         val answer = fetch(if (submission) sendOnce else http, request, ::json)
@@ -147,6 +149,7 @@ class JmapClient(val auth: Auth, @Volatile var session: JSONObject? = null) {
     }
 
     companion object {
+        private const val CONTACTS = "urn:ietf:params:jmap:contacts"
         private const val PING_SECONDS = 240L
     }
 }

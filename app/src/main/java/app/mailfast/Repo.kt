@@ -25,9 +25,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import org.json.JSONObject
@@ -59,6 +61,13 @@ class Repo(private val context: Context) {
     var favouritesFirst: Boolean
         get() = prefs.getBoolean("favourites", true)
         set(v) { prefs.edit { putBoolean("favourites", v) }; version.update { it + 1 } }
+    val unreadDot = MutableStateFlow(prefs.getBoolean("unreadDot", true))
+    fun setUnreadDot(on: Boolean) { prefs.edit { putBoolean("unreadDot", on) }; unreadDot.value = on }
+
+    /** The number of unread inbox messages, or 0 if the icon should not show them. */
+    val unreadOnIcon = combine(version, unreadDot) { _, on -> unread(on) }.stateIn(scope, SharingStarted.Eagerly, unread(unreadDot.value))
+    private fun unread(on: Boolean) = if (on) store.mailbox("inbox")?.unread ?: 0 else 0
+
     val senderPictures = MutableStateFlow(prefs.getBoolean("pictures", true))
     val avatars = Avatars(context)
     val server get() = engine.value?.client?.auth?.credentials?.server ?: OAuth.FASTMAIL
@@ -78,6 +87,35 @@ class Repo(private val context: Context) {
         }
         val inbox = store.mailbox("inbox") ?: return
         avatars.prepare(store.list(inbox.id, limit = 50).map { it.sender.email }, server)
+        // Websites can be slow, so nothing waits for them. Only inbox mail counts: junk must not make the app contact anyone.
+        val sites = store.list(inbox.id, limit = 200).filter { it.site != null && avatars.stored(it.sender.email) == null && avatars.storedLogo(it.brand) == null }
+        if (engine.value != null) scope.launch { avatars.prepareSites(sites.mapNotNull { it.site }, server) }
+    }
+
+    val attachments = Attachments(context)
+
+    /** Fetches the small PDFs of the newest inbox mail, but not at the cost of mobile data. */
+    private fun preparePdfs() {
+        val client = engine.value?.client ?: return
+        val inbox = store.mailbox("inbox") ?: return
+        if (context.getSystemService(ConnectivityManager::class.java).isActiveNetworkMetered) return
+        val files = store.list(inbox.id, limit = 20).filter { it.hasAttachment }.flatMap { store.body(it.id)?.listed.orEmpty() }
+        scope.launch { try { attachments.prepare(client, files) } catch (e: CancellationException) { throw e } catch (_: Exception) { } }
+    }
+
+    /** Goes up when the contacts change. */
+    val contactsVersion = MutableStateFlow(0)
+    val contactsAllowed get() = engine.value?.client?.auth?.credentials?.contacts == true
+    @Volatile private var contactsChecked = 0L
+
+    /** Looks for changed contacts, but not with every single message. */
+    suspend fun syncContacts(atLeastEvery: Long = 15 * 60_000L) {
+        val engine = engine.value ?: return
+        val now = System.currentTimeMillis()
+        if (now - contactsChecked in 0..<atLeastEvery) return
+        contactsChecked = now
+        // Contacts are an extra: a problem with them must never look like a problem with the mail.
+        try { if (engine.syncContacts()) contactsVersion.update { it + 1 } } catch (e: CancellationException) { throw e } catch (_: Exception) { contactsChecked = 0 }
     }
 
     var batteryAsked: Boolean
@@ -141,6 +179,8 @@ class Repo(private val context: Context) {
             signInExpired.value = false
             Notifications.clearRead(context, store)
             prepareAvatars()
+            syncContacts()
+            preparePdfs()
         } catch (e: Unauthorized) {
             signInExpired.value = true
             throw e
@@ -150,8 +190,11 @@ class Repo(private val context: Context) {
     }
 
     /** Changes the cache now and tells the server as soon as possible. */
-    fun perform(op: MailOp, ids: Collection<String>) {
-        store.perform(op, ids)
+    fun perform(op: MailOp, ids: Collection<String>) = changing { store.perform(op, ids) }
+    fun label(id: String, label: String, on: Boolean) = changing { store.label(id, label, on) }
+
+    private fun changing(change: () -> Unit) {
+        change()
         version.update { it + 1 }
         syncSoon()
         SyncWorker.flush(context) // finishes the job if the app is closed or offline right now
@@ -175,7 +218,8 @@ class Repo(private val context: Context) {
         // Signing in again to the same account keeps the cache and any changes still waiting to be sent.
         val known = store.get("session")?.let(::JSONObject)
         val same = known != null && listOf("apiUrl", "accountId", "username").all { known.optString(it) == session.optString(it) }
-        engine.value?.client?.auth?.close()
+        val replaced = engine.value?.client?.auth
+        replaced?.close()
         engine.value = null
         if (!same) { delay(300); store.wipe() }
         store.set("session", session.toString())
@@ -185,6 +229,9 @@ class Repo(private val context: Context) {
         // Even if this fails halfway, the account is signed in and the connection tries again.
         try { candidate.sync() } finally { engine.value = candidate }
         runCatching { candidate.loadIdentities() }
+        if (replaced != null) scope.launch { replaced.revoke() } // the old sign-in is of no more use
+        contactsChecked = 0
+        syncContacts()
         SyncWorker.schedule(context)
         PushService.update(context)
     }
@@ -202,7 +249,7 @@ class Repo(private val context: Context) {
         delay(300) // lets a running request notice before its data goes away
         store.wipe()
         avatars.clear()
-        context.cacheDir.resolve("attachments").listFiles()?.forEach { it.deleteRecursively() }
+        attachments.clear()
         version.update { it + 1 }
     }
 }

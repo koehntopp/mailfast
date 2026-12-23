@@ -50,6 +50,7 @@ fun SettingsScreen(model: MailViewModel) {
     var images by remember { mutableStateOf(repo.remoteImages) }
     var favourites by remember { mutableStateOf(repo.favouritesFirst) }
     val pictures by repo.senderPictures.collectAsState()
+    val dot by repo.unreadDot.collectAsState()
     var free by remember { mutableStateOf(true) }
     var leaving by remember { mutableStateOf(false) }
     val version by repo.version.collectAsState()
@@ -69,12 +70,20 @@ fun SettingsScreen(model: MailViewModel) {
         Section("Account")
         Item(repo.username.ifEmpty { "Fastmail" }, (if (connected) "Connected" else "Not connected") +
             (last?.let { ". Updated " + if (System.currentTimeMillis() - it < 60_000) "just now" else DateUtils.getRelativeTimeSpanString(it).toString() } ?: ""))
+        val contacts by repo.contactsVersion.collectAsState()
+        val engine by repo.engine.collectAsState()
+        val allowed = remember(engine) { repo.contactsAllowed }
+        val count = remember(contacts, engine) { repo.store.contactCount() }
+        Item("Contacts", if (allowed) "$count addresses from Fastmail, for finding recipients" else "Not allowed yet. Tap to sign in again and find recipients in your Fastmail contacts.", !allowed) {
+            model.signIn { openSignInPage(context, model, it) }
+        }
         Section("Mail list")
         Toggle("Favourites at the top", "Starred messages stay above the rest of the folder.", favourites) { favourites = it; repo.favouritesFirst = it }
-        Toggle("Sender pictures", "Photos from Gravatar, which is sent a scrambled form of each sender's address, and the logos of companies Fastmail has verified.", pictures) { repo.setSenderPictures(it) }
+        Toggle("Sender pictures", "Photos from Gravatar, which is sent a scrambled form of each sender's address, and the logos of companies, partly from their own websites.", pictures) { repo.setSenderPictures(it) }
         Section("New mail")
         Toggle("Instant delivery", "Keeps a connection to Fastmail open, so mail arrives within seconds. When off, MailFast checks about every 15 minutes.", instant) { instant = it; repo.instantDelivery = it }
         Item("Background use", if (free) "Allowed" else "Restricted by Android. Tap to allow, or mail may arrive late.", !free) { context.startActivity(batteryRequest(context.packageName)) }
+        Toggle("Unread dot on the icon", "Shows while the inbox has unread mail. Needs instant delivery.", dot) { repo.setUnreadDot(it) }
         Item("Notifications", "Sounds, and hiding the connection notice", true) {
             context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
         }

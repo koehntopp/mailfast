@@ -22,11 +22,15 @@ import java.util.Base64
 import java.util.concurrent.TimeUnit
 
 /** What a signed-in phone holds. The refresh token is replaced every time it is used. */
-data class Credentials(val server: String, val clientId: String, val refresh: String, val access: String) {
+data class Credentials(val server: String, val clientId: String, val refresh: String, val access: String,
+                       /** False for sign-ins from before version 1.6, which cover mail alone. */
+                       val contacts: Boolean = false) {
     fun json(): JSONObject = JSONObject().put("server", server).put("clientId", clientId).put("refresh", refresh).put("access", access)
+        .put("contacts", contacts)
 
     companion object {
-        fun of(o: JSONObject) = Credentials(o.getString("server"), o.getString("clientId"), o.getString("refresh"), o.getString("access"))
+        fun of(o: JSONObject) = Credentials(o.getString("server"), o.getString("clientId"), o.getString("refresh"), o.getString("access"),
+            o.optBoolean("contacts"))
     }
 }
 
@@ -95,7 +99,8 @@ class OAuth(private val server: String = FASTMAIL) {
             revoke(credentials)
             throw SignInError("MailFast needs access to your mail to work.")
         }
-        return credentials
+        // Without a list, the server granted all that was asked for. Without contacts, mail still works.
+        return credentials.copy(contacts = granted == null || CONTACTS in granted.split(" "))
     }
 
     suspend fun refresh(c: Credentials): Credentials {
@@ -114,7 +119,8 @@ class OAuth(private val server: String = FASTMAIL) {
         const val FASTMAIL = "https://api.fastmail.com"
         const val REDIRECT = "app.mailfast:/oauth"
         private const val MAIL = "urn:ietf:params:oauth:scope:mail" // reading, changing and sending mail
-        private const val SCOPE = "$MAIL offline_access"
+        private const val CONTACTS = "urn:ietf:params:oauth:scope:contacts" // there is no read-only version; this app only reads
+        private const val SCOPE = "$MAIL $CONTACTS offline_access"
 
         private fun encode(b: ByteArray) = Base64.getUrlEncoder().withoutPadding().encodeToString(b)
         private fun random() = encode(ByteArray(32).also { SecureRandom().nextBytes(it) })

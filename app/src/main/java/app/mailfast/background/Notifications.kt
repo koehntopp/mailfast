@@ -16,6 +16,7 @@ import app.mailfast.core.Store
 object Notifications {
     private const val MAIL = "mail"
     private const val CONNECTION = "connection"
+    private const val UNREAD = "unread"
     private const val MAIL_ID = 1
     private const val SUMMARY_ID = 2
     const val SERVICE_ID = 3
@@ -28,6 +29,11 @@ object Notifications {
             NotificationChannel(CONNECTION, "Background connection", NotificationManager.IMPORTANCE_MIN).apply {
                 description = "Shown while MailFast listens for new mail. You can turn this off without affecting delivery."
                 setShowBadge(false)
+            },
+            // The same notice while there is unread mail. Android shows a dot on an app's icon only on behalf of a notification.
+            NotificationChannel(UNREAD, "Unread mail", NotificationManager.IMPORTANCE_MIN).apply {
+                description = "Puts the dot on MailFast's icon while the inbox has unread mail."
+                setShowBadge(true)
             },
         ))
     }
@@ -73,8 +79,12 @@ object Notifications {
         if (shown.size == stale.size) manager(c).cancel(SUMMARY_ID)
     }
 
+    fun updateService(c: Context, unread: Int) = manager(c).notify(SERVICE_ID, service(c, unread))
+
     fun clearAll(c: Context) = manager(c).cancelAll()
 
-    fun service(c: Context): Notification = base(c, CONNECTION).setContentTitle("Listening for new mail")
-        .setOngoing(true).setSilent(true).setContentIntent(open(c, null)).build()
+    /** The standing notice of the background connection. With [unread] mail it also puts the dot on the icon. */
+    fun service(c: Context, unread: Int): Notification = base(c, if (unread > 0) UNREAD else CONNECTION)
+        .setContentTitle(when (unread) { 0 -> "Listening for new mail"; 1 -> "1 unread message"; else -> "$unread unread messages" })
+        .setNumber(unread).setShowWhen(false).setOngoing(true).setSilent(true).setContentIntent(open(c, null)).build()
 }

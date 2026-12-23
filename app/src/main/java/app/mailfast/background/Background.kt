@@ -25,18 +25,30 @@ import app.mailfast.core.Unauthorized
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import java.util.concurrent.TimeUnit
 
 /** While this runs, the process stays alive and Repo keeps Fastmail's push connection open. */
 class PushService : Service() {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+
     override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        val repo = (application as App).repo
+        // On the main thread, like onDestroy, so the notice cannot come back after the service has ended.
+        scope.launch { repo.unreadOnIcon.drop(1).collect { if (repo.serviceRunning.value) Notifications.updateService(this@PushService, it) } }
+    }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val repo = (application as App).repo
         val type = if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0
         try {
-            ServiceCompat.startForeground(this, Notifications.SERVICE_ID, Notifications.service(this), type)
+            ServiceCompat.startForeground(this, Notifications.SERVICE_ID, Notifications.service(this, repo.unreadOnIcon.value), type)
         } catch (e: IllegalStateException) { // the system does not allow a start right now
             stopSelf()
             return START_NOT_STICKY
@@ -50,6 +62,7 @@ class PushService : Service() {
     }
 
     override fun onDestroy() {
+        scope.cancel()
         (application as App).repo.serviceRunning.value = false
         super.onDestroy()
     }

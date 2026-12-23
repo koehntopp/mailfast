@@ -5,8 +5,10 @@
 
 Run "adb reverse tcp:8099 tcp:8099", then choose "Use test server" in a debug build.
 Tests can also skip OAuth: the access token "demo" always works.
-POST /ctl/deliver {"name","email","subject","text"} adds a message ("svg" gives it a verified logo, "auth" sets its verdict headers), POST /ctl/patch {"id","keywords"|"mailboxIds"}
-changes one as if from another device, POST /ctl/forget drops the change history, POST /ctl/expire ends all access tokens, POST /ctl/revoke
+POST /ctl/deliver {"name","email","subject","text"} adds a message ("svg" gives it a verified logo, "auth" sets its verdict headers,
+"files" [{"name","type","data" in base64}] attaches files), POST /ctl/patch {"id","keywords"|"mailboxIds"}
+changes one as if from another device, POST /ctl/contact {card} adds a contact,
+POST /ctl/forget drops the change history, POST /ctl/expire ends all access tokens, POST /ctl/revoke
 ends all sign-ins, GET /ctl/log lists the method calls.
 """
 import base64, hashlib, json, queue, secrets, socketserver, struct, sys, threading, time, zlib
@@ -20,8 +22,14 @@ EMAILS, BODIES, BLOBS, HISTORY, LISTENERS, LOG = {}, {}, {}, [], set(), []
 state, oldest, counter = 0, 0, 0
 CLIENTS, CODES, REFRESH, SPENT, ACCESS = {}, {}, {}, set(), set()
 MAIL = "urn:ietf:params:oauth:scope:mail"
+CARDS = [
+    {"id": "K1", "name": {"full": "Zoë Köhler"}, "emails": {"a": {"address": "zoe.work@example.com", "pref": 2}, "b": {"address": "zoe@example.com", "pref": 1}}},
+    {"id": "K2", "name": {"components": [{"kind": "surname", "value": "Meyer"}, {"kind": "given", "value": "Anna"}]}, "nicknames": {"n": {"name": "Mum"}}, "emails": {"a": {"address": "am@example.com"}}},
+    {"id": "K3", "organizations": {"o": {"name": "Railway Company"}}, "emails": {"a": {"address": "tickets@example.com"}}},
+    {"id": "K4", "name": {"full": "No Address"}},
+    {"id": "K5", "name": {"full": "Alisa Gito-Contact"}, "emails": {"a": {"address": "Alisa@example.com"}}}]
 BOXES = [("in", "Inbox", "inbox", 1), ("dr", "Drafts", "drafts", 2), ("se", "Sent", "sent", 3), ("ar", "Archive", "archive", 4),
-         ("ju", "Spam", "junk", 5), ("tr", "Trash", "trash", 6), ("tv", "Travel", None, 10), ("rc", "Receipts", None, 11)]
+         ("ju", "Spam", "junk", 5), ("tr", "Trash", "trash", 6), ("tv", "Travel", None, 10), ("rc", "Receipts", None, 11), ("ki", "Kitchen renovation", None, 12)]
 
 
 def iso(t): return t.strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -118,6 +126,10 @@ def patch(e, p):
 
 def run(name, a, made):
     global counter
+    if name.startswith("ContactCard/"):
+        if a["accountId"] != "C1": raise KeyError("accountNotFound")
+        if name == "ContactCard/query": return {"ids": [c["id"] for c in CARDS][a.get("position", 0):][:min(a["limit"], 2)], "queryState": str(len(CARDS))}
+        return {"state": str(len(CARDS)), "list": [{k: v for k, v in c.items() if k in a.get("properties", c)} for c in CARDS if c["id"] in a["ids"]], "notFound": []}
     if name == "Mailbox/get":
         unread = lambda b: sum(b in e["mailboxIds"] and "$seen" not in e["keywords"] for e in EMAILS.values())
         return {"state": str(state), "list": [{"id": i, "name": n, "role": r, "parentId": None, "sortOrder": o, "unreadEmails": unread(i)} for i, n, r, o in BOXES]}
@@ -205,7 +217,7 @@ class Handler(BaseHTTPRequestHandler):
     def tokens(self, client):
         access, refresh = "a-" + secrets.token_urlsafe(16), "r-" + secrets.token_urlsafe(16)
         ACCESS.add(access); REFRESH[refresh] = client
-        self.reply({"access_token": access, "refresh_token": refresh, "token_type": "bearer", "expires_in": 3600, "scope": MAIL + " offline_access"})
+        self.reply({"access_token": access, "refresh_token": refresh, "token_type": "bearer", "expires_in": 3600, "scope": MAIL + " urn:ietf:params:oauth:scope:contacts offline_access"})
 
     def oauth(self, body):
         if self.path == "/oauth/register":
@@ -236,13 +248,19 @@ class Handler(BaseHTTPRequestHandler):
             LOG.append("avatar")
             known = urlsplit(self.path).path.split("/")[2] in PICTURES
             return self.reply(picture() if known else b"", 200 if known else 404, "image/png")
+        if self.path.startswith("/site/"):  # stands in for company websites
+            LOG.append(self.path)
+            if self.path == "/site/paper.example/": return self.reply(b'<html><head><link rel="icon" sizes="32x32" href="small.png"><link rel="apple-touch-icon" href="/site/paper.example/big.png?a=1&amp;b=2"></head>', 200, "text/html")
+            known = self.path in ("/site/paper.example/big.png?a=1&b=2", "/site/market.example/apple-touch-icon.png")
+            return self.reply(picture() if known else b"", 200 if known else 404, "image/png")
         if self.path.startswith("/oauth/authorize?"): return self.authorize(base)
         if not self.allowed(): return
         if self.path == "/jmap/session":
-            return self.reply({"username": "demo@example.com", "primaryAccounts": {"urn:ietf:params:jmap:mail": "A1"}, "apiUrl": base + "/api",
+            return self.reply({"username": "demo@example.com", "primaryAccounts": {"urn:ietf:params:jmap:mail": "A1", "urn:ietf:params:jmap:contacts": "C1"}, "apiUrl": base + "/api",
                                "downloadUrl": base + "/dl/{accountId}/{blobId}/{name}?type={type}", "uploadUrl": base + "/up/{accountId}/",
                                "eventSourceUrl": base + "/events?types={types}&closeafter={closeafter}&ping={ping}"})
         if self.path.startswith("/dl/"):
+            LOG.append("download")
             data, kind = BLOBS[self.path.split("/")[3]]
             return self.reply(data, kind=kind)
         if self.path.startswith("/events"):
@@ -272,12 +290,18 @@ class Handler(BaseHTTPRequestHandler):
             a = json.loads(body or b"{}")
             with LOCK:
                 if self.path == "/ctl/deliver":
-                    id = add(a["name"], a["email"], a["subject"], a["text"], box=a.get("box", "in"))
+                    files = []
+                    for f in a.get("files", []):
+                        blob = f"file{len(BLOBS)}"
+                        BLOBS[blob] = (base64.b64decode(f["data"]), f["type"])
+                        files.append({"partId": None, "blobId": blob, "name": f["name"], "type": f["type"], "size": f.get("size", len(BLOBS[blob][0])), "cid": None})
+                    id = add(a["name"], a["email"], a["subject"], a["text"], box=a.get("box", "in"), attachments=files)
                     EMAILS[id][VERDICT] = a.get("auth") or (verdicts(a["email"].split("@")[1]) if "svg" in a else [])
                     code = base64.b64encode(a.get("svg", "").encode()).decode()
                     EMAILS[id]["header:BIMI-Indicator:asRaw"] = " " + "\r\n    ".join(code[i:i + 70] for i in range(0, len(code), 70)) if code else None
                     return self.reply({"id": id})
                 if self.path == "/ctl/patch": patch(EMAILS[a["id"]], {k: v for k, v in a.items() if k != "id"}); record("updated", a["id"])
+                if self.path == "/ctl/contact": CARDS.append(a)
                 if self.path == "/ctl/forget": record("updated", next(iter(EMAILS))); oldest = state
                 if self.path in ("/ctl/expire", "/ctl/revoke"): ACCESS.clear()
                 if self.path == "/ctl/revoke": REFRESH.clear()

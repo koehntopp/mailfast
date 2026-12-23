@@ -46,6 +46,7 @@ import app.mailfast.core.Address
 import app.mailfast.core.Attachment
 import app.mailfast.core.Draft
 import app.mailfast.core.JmapClient
+import app.mailfast.core.People
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -59,13 +60,19 @@ import java.io.IOException
 fun ComposeScreen(model: MailViewModel, draft: Draft) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val replying = remember { draft.to.isNotEmpty() }
+    // With complete recipients the message comes next. A half-typed one, say after signing in, is continued.
+    val replying = remember { !Address.parse(draft.to).isNullOrEmpty() }
     var asking by remember { mutableStateOf(false) }
     var copies by remember { mutableStateOf(draft.cc.isNotEmpty() || draft.bcc.isNotEmpty()) }
     var uploading by remember { mutableIntStateOf(0) }
     var fromMenu by remember { mutableStateOf(false) }
-    var people by remember { mutableStateOf(emptyList<Address>()) }
-    LaunchedEffect(Unit) { people = withContext(Dispatchers.IO) { model.repo.store.correspondents() } }
+    var people by remember { mutableStateOf(People.NONE) }
+    val contactsVersion by model.repo.contactsVersion.collectAsState()
+    val engine by model.repo.engine.collectAsState()
+    LaunchedEffect(contactsVersion) { people = withContext(Dispatchers.IO) { model.repo.store.people() } }
+    LaunchedEffect(engine) { withContext(Dispatchers.IO) { model.repo.syncContacts(atLeastEvery = 10_000) } }
+    // Shown under the suggestions while this sign-in does not cover contacts.
+    val allowContacts: (() -> Unit)? = if (engine == null || model.repo.contactsAllowed) null else ({ model.signIn { openSignInPage(context, model, it) } })
     // Always edit the newest draft: uploads finish while typing goes on.
     fun change(f: (Draft) -> Draft) { model.draft?.let { model.edit(f(it)) } }
     fun close() { if (draft == model.untouched || draft == Draft()) model.edit(null) else asking = true }
@@ -97,10 +104,10 @@ fun ComposeScreen(model: MailViewModel, draft: Draft) {
                     model.identities.forEach { i -> DropdownMenuItem({ Text(i.email) }, { fromMenu = false; change { it.copy(identityId = i.id) } }) }
                 }
             }
-            Recipients("To", draft.to, people, !replying, if (copies) null else ({ copies = true })) { v -> change { it.copy(to = v) } }
+            Recipients("To", draft.to, people, allowContacts, !replying, if (copies) null else ({ copies = true })) { v -> change { it.copy(to = v) } }
             if (copies) {
-                Recipients("Cc", draft.cc, people) { v -> change { it.copy(cc = v) } }
-                Recipients("Bcc", draft.bcc, people) { v -> change { it.copy(bcc = v) } }
+                Recipients("Cc", draft.cc, people, allowContacts) { v -> change { it.copy(cc = v) } }
+                Recipients("Bcc", draft.bcc, people, allowContacts) { v -> change { it.copy(bcc = v) } }
             }
             val subject = remember { FocusRequester() }
             Field("Subject", subject) { Input(draft.subject, "Subject", Modifier.fillMaxWidth().padding(vertical = 14.dp).focusRequester(subject), KeyboardOptions(KeyboardCapitalization.Sentences)) { v -> change { it.copy(subject = v) } } }
@@ -134,35 +141,39 @@ private fun Field(label: String, focus: FocusRequester? = null, content: @Compos
 
 /** Keeps its own cursor, so changes from outside put it in a sensible place. */
 @Composable
-private fun Input(text: String, label: String, modifier: Modifier, options: KeyboardOptions, single: Boolean = true, onChange: (String) -> Unit) {
-    var value by rememberSaveable(stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue(text, TextRange(0))) }
+private fun Input(text: String, label: String, modifier: Modifier, options: KeyboardOptions, single: Boolean = true, atEnd: Boolean = false, onChange: (String) -> Unit) {
+    var value by rememberSaveable(stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue(text, TextRange(if (atEnd) text.length else 0))) }
     if (value.text != text) value = TextFieldValue(text, TextRange(text.length))
     BasicTextField(value, { val changed = it.text != value.text; value = it; if (changed) onChange(it.text) }, modifier.semantics { contentDescription = label }, singleLine = single,
         textStyle = TextStyle(color = palette.text, fontSize = 16.sp, lineHeight = 23.sp), cursorBrush = SolidColor(palette.accent), keyboardOptions = options)
 }
 
 @Composable
-private fun Recipients(label: String, text: String, people: List<Address>, focusNow: Boolean = false, onMore: (() -> Unit)? = null, onChange: (String) -> Unit) {
+private fun Recipients(label: String, text: String, people: People, allowContacts: (() -> Unit)?, focusNow: Boolean = false, onMore: (() -> Unit)? = null, onChange: (String) -> Unit) {
     val focus = remember { FocusRequester() }
     var focused by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { if (focusNow) focus.requestFocus() }
     Field(label, focus) {
-        Input(text, label, Modifier.weight(1f).padding(vertical = 14.dp).focusRequester(focus).onFocusChanged { focused = it.isFocused }, KeyboardOptions(keyboardType = KeyboardType.Email), onChange = onChange)
+        Input(text, label, Modifier.weight(1f).padding(vertical = 14.dp).focusRequester(focus).onFocusChanged { focused = it.isFocused }, KeyboardOptions(keyboardType = KeyboardType.Email), atEnd = true, onChange = onChange)
         if (onMore != null) TextButton(onMore) { Text("Cc/Bcc", color = palette.secondary) }
     }
     val parts = Address.split(text)
     val typed = parts.last().trim()
-    if (focused && typed.length >= 2) {
-        val already = Address.parse(text).orEmpty().map { it.email.lowercase() }
-        people.filter { a -> a.email.lowercase() !in already && (a.email.contains(typed, true) || a.name?.contains(typed, true) == true) }.take(4).forEach { a ->
+    if (focused && typed.isNotEmpty()) {
+        val found = remember(text, people) {
+            people.find(typed, parts.flatMap { Address.parse(it).orEmpty() }.mapTo(HashSet()) { it.email.lowercase() })
+        }
+        found.forEach { a ->
             Row(Modifier.fillMaxWidth().clickable { onChange((parts.dropLast(1).map { it.trim() } + a.formatted).joinToString(", ") + ", ") }.padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Avatar(a, 34.dp)
+                Avatar(a, 34.dp, fetch = false) // looking someone up should not tell Gravatar about them
                 Column(Modifier.padding(start = 12.dp)) {
                     Text(a.display, color = palette.text, fontSize = 15.sp, maxLines = 1)
                     Text(a.email, color = palette.secondary, fontSize = 13.sp, maxLines = 1)
                 }
             }
         }
+        if (allowContacts != null) Text("Look in your Fastmail contacts too. Tap to sign in again and allow it.",
+            Modifier.fillMaxWidth().clickable(onClick = allowContacts).padding(horizontal = 16.dp, vertical = 12.dp), palette.accent, fontSize = 14.sp)
     }
 }
 

@@ -33,7 +33,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 /**
- * Sender pictures from Gravatar, and company logos that came with the mail. They are kept on the phone and fetched along with new mail, so lists never wait for them.
+ * Sender pictures from Gravatar, company logos that came with the mail, and icons of company websites. They are kept on the phone and fetched along with new mail, so lists never wait for them.
  * An empty file means Gravatar has no picture for that address.
  */
 class Avatars(context: Context) {
@@ -44,6 +44,10 @@ class Avatars(context: Context) {
     private val busy = ConcurrentHashMap<String, Mutex>()
     private val slots = Semaphore(4)
     private val drawing = Mutex()
+    private val siteIcons = SiteIcons(http)
+    private val siteSlots = Semaphore(4)
+    private val siteRound = Mutex()
+    private val siteTried = ConcurrentHashMap<String, Long>()
 
     /** Goes up when a logo is added, so that rows already on screen pick it up. */
     var logosAdded by mutableIntStateOf(0)
@@ -62,6 +66,31 @@ class Avatars(context: Context) {
 
     /** The company logo named by [app.mailfast.core.Email.brand], if it is here. */
     fun storedLogo(brand: String?): ImageBitmap? = brand?.let { read(it) { logoName(it) } }
+
+    /** The icon of the sender's website, if it is here. */
+    fun storedSite(site: String?): ImageBitmap? = site?.let { read("site:$it") { siteName(it) } }
+
+    private fun siteName(site: String) = "site-" + hash(site)
+
+    /** Fetches website icons that are not here yet. A site that does not answer is left alone for some hours. */
+    suspend fun prepareSites(sites: Collection<String>, server: String) {
+        if (!siteRound.tryLock()) return // the round under way was started by an earlier sync; the next one picks up the rest
+        try {
+            withContext(Dispatchers.IO) {
+                val now = System.currentTimeMillis()
+                sites.distinct().filter { !fresh(File(folder, siteName(it))) && now - (siteTried[it] ?: 0) > RETRY }.forEach { site ->
+                    launch {
+                        siteSlots.withPermit {
+                            try {
+                                save("site:$site", siteName(site), siteIcons.find(site, server.takeIf { it != OAuth.FASTMAIL }))
+                                synchronized(siteTried) { logosAdded++ }
+                            } catch (_: IOException) { siteTried[site] = now }
+                        }
+                    }
+                }
+            }
+        } finally { siteRound.unlock() }
+    }
 
     private fun logoName(brand: String) = "logo-" + hash(brand)
 
@@ -133,6 +162,7 @@ class Avatars(context: Context) {
 
     companion object {
         private val KEEP = TimeUnit.DAYS.toMillis(14)
+        private val RETRY = TimeUnit.HOURS.toMillis(6)
         private const val SIZE = 192
 
         /** Draws a logo as PNG, on white like the brands expect. Null if it cannot be drawn. */

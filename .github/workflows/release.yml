@@ -1,0 +1,43 @@
+# Pushing a tag like v1.14 tests that version, builds and signs the app, and publishes it as a release.
+name: Release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      # Actions are named by commit, because this job holds the signing key.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: Compare the tag with the version of the app
+        run: grep -qF "versionName = \"${GITHUB_REF_NAME#v}\"" app/build.gradle.kts
+      - name: Test
+        run: ./gradlew :app:testDebugUnitTest --no-configuration-cache
+      - name: Build and sign
+        env:
+          MAILFAST_KEYSTORE_BASE64: ${{ secrets.MAILFAST_KEYSTORE_BASE64 }}
+          MAILFAST_KEYSTORE_PASSWORD: ${{ secrets.MAILFAST_KEYSTORE_PASSWORD }}
+          MAILFAST_KEYSTORE: ${{ runner.temp }}/mailfast.jks
+        run: |
+          printf %s "$MAILFAST_KEYSTORE_BASE64" | base64 -d > "$MAILFAST_KEYSTORE"
+          ./gradlew :app:assembleRelease --no-configuration-cache
+          rm "$MAILFAST_KEYSTORE"
+          cp app/build/outputs/apk/release/app-release.apk "MailFast-${GITHUB_REF_NAME#v}.apk"
+      - name: Check the signature
+        run: |
+          "$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/apksigner" verify --print-certs MailFast-*.apk | tee certs.txt
+          grep -q 192aab966ae547c846fde4e457addd8b1d034cb69f67bacb6dff2ee6cc409661 certs.txt
+          sha256sum MailFast-*.apk
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" MailFast-*.apk --verify-tag --title "MailFast ${GITHUB_REF_NAME#v}" --notes-file "docs/releases/${GITHUB_REF_NAME#v}.md"

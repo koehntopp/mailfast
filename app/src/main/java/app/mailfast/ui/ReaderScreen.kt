@@ -44,6 +44,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.FileProvider
 import androidx.core.net.toUri
+import app.mailfast.Attachments
 import app.mailfast.MailViewModel
 import app.mailfast.core.Address
 import app.mailfast.core.Attachment
@@ -77,6 +78,7 @@ fun ReaderScreen(model: MailViewModel, id: String) {
         try { body = model.repo.engine.value?.body(id) } catch (e: IOException) { problem = MailViewModel.explain(e) }
     }
     var menu by remember { mutableStateOf(false) }
+    var labelling by remember { mutableStateOf(false) }
     var moving by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf(false) }
     var images by remember { mutableStateOf(model.repo.remoteImages) }
@@ -91,6 +93,7 @@ fun ReaderScreen(model: MailViewModel, id: String) {
                 BarButton(Icons.AutoMirrored.Filled.ArrowBack, "Back") { model.close() }
                 Spacer(Modifier.weight(1f))
                 BarButton(if (e.isStarred) Icons.Default.Star else Icons.Outlined.StarOutline, if (e.isStarred) "Remove star" else "Star", if (e.isStarred) palette.star else palette.accent) { model.mark(listOf(e), "\$flagged", !e.isStarred) }
+                BarButton(Icons.AutoMirrored.Outlined.Label, "Labels") { labelling = true }
                 BarButton(Icons.Outlined.Archive, "Archive") { leaving { model.archive(listOf(e)) } }
                 BarButton(Icons.Outlined.Delete, "Delete") { if (model.box("trash")?.id in e.mailboxIds) deleting = true else leaving { model.trash(listOf(e)) } }
                 Box {
@@ -111,7 +114,7 @@ fun ReaderScreen(model: MailViewModel, id: String) {
                 Row(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.navigationBars).height(56.dp), Arrangement.SpaceEvenly, Alignment.CenterVertically) {
                     val ready = body != null
                     ReplyButton(Icons.AutoMirrored.Outlined.Reply, "Reply", ready) { model.reply(e, false) }
-                    if (e.to.size + e.cc.size > 1) ReplyButton(Icons.AutoMirrored.Outlined.ReplyAll, "Reply all", ready) { model.reply(e, true) }
+                    ReplyButton(Icons.AutoMirrored.Outlined.ReplyAll, "Reply all", ready) { model.reply(e, true) }
                     ReplyButton(Icons.AutoMirrored.Outlined.Forward, "Forward", ready) { model.forward(e) }
                 }
             }
@@ -122,7 +125,6 @@ fun ReaderScreen(model: MailViewModel, id: String) {
             val b = body
             when {
                 b != null -> {
-                    b.listed.forEach { AttachmentRow(model, it) }
                     if (b.html != null) {
                         if (!images && hasRemoteImages(b.html)) Row(
                             Modifier.padding(horizontal = 16.dp, vertical = 6.dp).fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(palette.field).clickable { images = true }.padding(12.dp),
@@ -135,6 +137,8 @@ fun ReaderScreen(model: MailViewModel, id: String) {
                     } else SelectionContainer {
                         Text(linked(b.text.trimEnd()), Modifier.padding(16.dp), palette.text, fontSize = 16.sp, lineHeight = 23.sp)
                     }
+                    b.listed.forEach { a -> if (model.repo.attachments.previews(a)) PdfCard(model, a) { AttachmentRow(model, a) } else AttachmentRow(model, a) }
+                    if (b.listed.isNotEmpty()) Spacer(Modifier.height(16.dp))
                 }
                 problem != null -> Column(Modifier.fillMaxWidth().padding(40.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(problem!!, color = palette.secondary)
@@ -144,6 +148,7 @@ fun ReaderScreen(model: MailViewModel, id: String) {
             }
         }
     }
+    if (labelling) LabelSheet(model.labels, e.mailboxIds, { labelling = false }) { label, on -> model.label(e, label, on) }
     if (moving) FolderSheet(model.mailboxes, model.mailbox?.id, "Move to", { moving = false }) { box -> leaving { model.move(listOf(e), box) } }
     if (deleting) ConfirmDelete(1, { deleting = false }) { leaving { model.destroy(listOf(e)) } }
 }
@@ -166,7 +171,7 @@ private fun MessageHeader(e: Email) {
     }
     Text(e.displaySubject, Modifier.padding(horizontal = 16.dp, vertical = 8.dp), palette.text, fontSize = 23.sp, lineHeight = 29.sp, fontWeight = FontWeight.Bold)
     Row(Modifier.fillMaxWidth().clickable(onClickLabel = "Show addresses") { details = !details }.padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-        Avatar(e.sender, 44.dp, e.brand)
+        Avatar(e.sender, 44.dp, e.brand, e.site)
         Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
             Text(e.sender.display, color = palette.text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             // The real address is always visible, since a display name can claim to be anyone.
@@ -191,9 +196,9 @@ private fun AttachmentRow(model: MailViewModel, a: Attachment) {
     Row(
         Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp).fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(palette.field)
             .clickable(!busy, onClickLabel = "Open") {
-                scope.launch {
+                if (Attachments.canShow(a)) model.pdf = a else scope.launch {
                     busy = true
-                    try { model.repo.engine.value?.let { openAttachment(context, it.client, a) } }
+                    try { openAttachment(context, model, a) }
                     catch (e: IOException) { model.notices.trySend(app.mailfast.Notice(MailViewModel.explain(e))) }
                     catch (_: ActivityNotFoundException) { model.notices.trySend(app.mailfast.Notice("No app on this phone can open this file.")) }
                     finally { busy = false }
@@ -207,16 +212,11 @@ private fun AttachmentRow(model: MailViewModel, a: Attachment) {
     }
 }
 
-private suspend fun openAttachment(context: Context, client: JmapClient, a: Attachment) {
-    val file = withContext(Dispatchers.IO) {
-        // Both names come from the message, so only harmless characters get through.
-        val folder = context.cacheDir.resolve("attachments").resolve(a.blobId.replace(Regex("[^A-Za-z0-9_-]"), "_"))
-        val name = a.name.replace(Regex("[/\\\\\\p{Cntrl}:*?\"<>|]"), "_").trimStart('.').takeLast(120).ifEmpty { "attachment" }
-        folder.mkdirs()
-        folder.resolve(name).also { if (!it.exists()) { val data = client.download(a); it.writeBytes(data) } }
-    }
-    val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", file)
-    context.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, a.type).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+suspend fun openAttachment(context: Context, model: MailViewModel, a: Attachment) {
+    val client = model.repo.engine.value?.client ?: return
+    val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", model.repo.attachments.file(client, a))
+    val type = if (Attachments.isPdf(a)) "application/pdf" else a.type
+    context.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, type).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
 }
 
 private val remoteImage = Regex("(?i)(<img[^>]+src\\s*=\\s*[\"']?\\s*(https?:)?//|url\\(\\s*[\"']?\\s*(https?:)?//|background\\s*=\\s*[\"']?https?:)")
@@ -242,7 +242,7 @@ private fun linked(text: String): AnnotatedString {
     }
 }
 
-private fun openLink(context: Context, uri: Uri) {
+internal fun openLink(context: Context, uri: Uri) {
     if (uri.scheme?.lowercase() !in setOf("http", "https", "mailto", "tel")) return
     try { context.startActivity(Intent(if (uri.scheme == "tel") Intent.ACTION_DIAL else Intent.ACTION_VIEW, uri)) } catch (_: ActivityNotFoundException) { }
 }

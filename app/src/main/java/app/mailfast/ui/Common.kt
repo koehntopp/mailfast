@@ -1,5 +1,11 @@
 package app.mailfast.ui
 
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.padding
 import androidx.activity.compose.LocalActivity
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
@@ -37,8 +43,8 @@ import androidx.compose.runtime.key as composeKey
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
@@ -48,6 +54,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import app.mailfast.Avatars
 import app.mailfast.core.Address
+import app.mailfast.core.Mailbox
 
 @Immutable
 class Palette(val background: Color, val field: Color, val text: Color, val secondary: Color, val faint: Color, val line: Color, val accent: Color) {
@@ -98,10 +105,10 @@ class Pictures(val avatars: Avatars, val server: String)
 /** Null when sender pictures are turned off. */
 val LocalPictures = staticCompositionLocalOf<Pictures?> { null }
 
-private val gradients = listOf(
-    0xFF22C1F5 to 0xFFB026FF, 0xFF38F5C8 to 0xFF4BE36B, 0xFF14E0F0 to 0xFF4DA3FF, 0xFFE8788F to 0xFFF0A08C,
-    0xFF8ADBD0 to 0xFF00CDAA, 0xFFE09CF5 to 0xFFD268EC, 0xFFFFB457 to 0xFFFF7A59, 0xFF7F9CFF to 0xFF6B5BFF,
-).map { (a, b) -> Brush.verticalGradient(listOf(Color(a), Color(b))) }
+private val senderColors = listOf(0xFF4BA58A, 0xFF6C5CE0, 0xFFE0A448, 0xFF5B8CEB, 0xFFD9604C, 0xFFCB5C9B, 0xFF2E9FB5, 0xFF8A8FA0).map { Color(it) }
+
+/** Every sender keeps one colour, so they are easy to find again in a list. */
+fun senderColor(a: Address) = senderColors[Math.floorMod(a.email.lowercase().hashCode(), senderColors.size)]
 
 fun initials(a: Address): String {
     val words = a.display.substringBefore('@').split(Regex("[^\\p{L}\\p{N}]+")).filter { it.isNotEmpty() }
@@ -112,16 +119,28 @@ fun initials(a: Address): String {
     }.uppercase()
 }
 
+/** Every label keeps one colour. */
+fun labelColor(label: Mailbox) = senderColors[Math.floorMod(label.id.hashCode(), senderColors.size)]
+
 @Composable
-fun Avatar(address: Address, size: Dp = 52.dp, brand: String? = null) {
-    val brush = gradients[Math.floorMod(address.email.lowercase().hashCode(), gradients.size)]
+fun LabelChip(label: Mailbox) {
+    val dark = isSystemInDarkTheme()
+    val color = labelColor(label)
+    Text(label.name, Modifier.widthIn(max = 96.dp).background(color.copy(alpha = if (dark) 0.28f else 0.16f), RoundedCornerShape(6.dp)).padding(horizontal = 6.dp)
+        .semantics { contentDescription = "Label ${label.name}" },
+        lerp(color, if (dark) Color.White else Color.Black, if (dark) 0.45f else 0.4f), fontSize = 12.sp, lineHeight = 17.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+}
+
+@Composable
+fun Avatar(address: Address, size: Dp = 52.dp, brand: String? = null, site: String? = null, fetch: Boolean = true) {
+    val color = senderColor(address)
     val pictures = LocalPictures.current
     var picture by remember(address.email, pictures) { mutableStateOf(pictures?.avatars?.stored(address.email)) }
-    LaunchedEffect(address.email, pictures) { if (pictures != null) picture = pictures.avatars.load(address.email, pictures.server) }
-    Box(Modifier.size(size).background(brush, CircleShape).clearAndSetSemantics { }, Alignment.Center) {
-        // A picture the person chose comes first, then the logo of a verified company.
-        val shown = picture ?: remember(brand, pictures, pictures?.avatars?.logosAdded) { pictures?.avatars?.storedLogo(brand) }
+    LaunchedEffect(address.email, pictures) { if (pictures != null && fetch) picture = pictures.avatars.load(address.email, pictures.server) }
+    Box(Modifier.size(size).background(color.copy(alpha = if (isSystemInDarkTheme()) 0.28f else 0.16f), CircleShape).clearAndSetSemantics { }, Alignment.Center) {
+        // A picture the person chose comes first, then the logo of a verified company, then the icon of its website.
+        val shown = picture ?: remember(brand, site, pictures, pictures?.avatars?.logosAdded) { pictures?.avatars?.run { storedLogo(brand) ?: storedSite(site) } }
         if (shown != null) Image(shown, null, Modifier.size(size).clip(CircleShape).background(Color.White), contentScale = ContentScale.Crop)
-        else Text(initials(address), color = Color.White, fontSize = (size.value * 0.33f).sp, fontWeight = FontWeight.Medium)
+        else Text(initials(address), color = if (isSystemInDarkTheme()) lerp(color, Color.White, 0.3f) else color, fontSize = (size.value * 0.38f).sp, lineHeight = (size.value * 0.5f).sp, fontWeight = FontWeight.SemiBold)
     }
 }

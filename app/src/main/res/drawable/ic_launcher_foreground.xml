@@ -1,4 +1,9 @@
 <vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
-    <path android:fillColor="#FFFFFF" android:pathData="M36,38h36a5,5 0 0 1 5,5v22a5,5 0 0 1 -5,5h-36a5,5 0 0 1 -5,-5v-22a5,5 0 0 1 5,-5z" />
-    <path android:strokeColor="#1C8CFF" android:strokeWidth="3.4" android:strokeLineCap="round" android:strokeLineJoin="round" android:pathData="M37,45l17,12.5l17,-12.5" />
+    <!-- The envelope runs past the edge on purpose: it fills the lower half of whatever shape the launcher cuts. -->
+    <path android:fillColor="#FFFFFF" android:pathData="M39,29 H69 A4,4 0 0 1 73,33 V80 H35 V33 A4,4 0 0 1 39,29 Z" />
+    <path android:fillColor="#69B3E7" android:pathData="M42,36.5 H66 A2,2 0 0 1 66,40.5 H42 A2,2 0 0 1 42,36.5 Z" />
+    <path android:fillColor="#69B3E7" android:pathData="M42,44.5 H58 A2,2 0 0 1 58,48.5 H42 A2,2 0 0 1 42,44.5 Z" />
+    <path android:fillColor="#0A78CC" android:pathData="M0,26 L54,68 L0,108 Z" />
+    <path android:fillColor="#0A78CC" android:pathData="M108,26 L54,68 L108,108 Z" />
+    <path android:fillColor="#00539A" android:pathData="M-4,112 L50.5,63 Q54,60 57.5,63 L112,112 Z" />
 </vector>

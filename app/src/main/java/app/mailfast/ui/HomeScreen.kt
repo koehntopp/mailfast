@@ -1,5 +1,12 @@
 package app.mailfast.ui
 
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.material.icons.automirrored.filled.Label
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.semantics.Role
+import androidx.compose.foundation.selection.toggleable
 import android.text.format.DateFormat
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animate
@@ -99,7 +106,7 @@ fun HomeScreen(model: MailViewModel) {
             onArchive = { if (inTrash) delete(listOf(e)) else if (model.mailbox?.role == "archive") model.trash(listOf(e)) else model.archive(listOf(e)) },
             modifier = Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null),
         ) {
-            EmailRow(e, outgoing, editing, e.id in chosen,
+            EmailRow(e, e.labels(model.mailboxes, model.mailbox?.id.takeIf { !inSearch }), outgoing, editing, e.id in chosen,
                 onClick = {
                     if (editing) chosen = if (e.id in chosen) chosen - e.id else chosen + e.id
                     else { focus.clearFocus(); model.open(e.id) }
@@ -218,38 +225,41 @@ private fun GroupTitle(title: String) = Text(
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun EmailRow(e: Email, outgoing: Boolean, editing: Boolean, chosen: Boolean, onClick: () -> Unit, onLongClick: () -> Unit) {
+private fun EmailRow(e: Email, labels: List<Mailbox>, outgoing: Boolean, editing: Boolean, chosen: Boolean, onClick: () -> Unit, onLongClick: () -> Unit) {
     val p = palette
+    val person = if (outgoing) e.to.firstOrNull() ?: e.sender else e.sender
     val who = if (outgoing && e.to.isNotEmpty()) "To: " + e.to.joinToString { it.display } else e.sender.display
-    Column(
-        Modifier.fillMaxWidth().background(if (chosen) p.accent.copy(alpha = 0.10f) else p.background)
+    val bar = senderColor(person)
+    Row(
+        Modifier.fillMaxWidth().background(p.background).padding(horizontal = 8.dp).clip(RoundedCornerShape(12.dp)).background(if (chosen) p.field else p.background)
             .combinedClickable(onClick = onClick, onLongClick = onLongClick)
             .semantics { if (editing) selected = chosen; if (e.isUnread) stateDescription = "Unread" }
-            .padding(start = 16.dp),
+            .padding(horizontal = 8.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Row(Modifier.padding(top = 10.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-            if (editing) Icon(if (chosen) Icons.Default.CheckCircle else Icons.Outlined.Circle, null, Modifier.padding(end = 12.dp).size(24.dp), if (chosen) p.accent else p.faint)
-            Avatar(if (outgoing) e.to.firstOrNull() ?: e.sender else e.sender, brand = if (outgoing) null else e.brand)
-            Column(Modifier.weight(1f).padding(start = 12.dp, end = 12.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (e.isUnread) Box(Modifier.padding(end = 5.dp).size(9.dp).background(p.accent, CircleShape))
-                    Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(who, Modifier.weight(1f, false), color = p.text, fontSize = 16.sp, lineHeight = 20.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        if (e.isMuted) Icon(Icons.AutoMirrored.Filled.VolumeOff, "Muted", Modifier.size(15.dp), p.faint)
-                        if (e.isAnswered) Icon(Icons.AutoMirrored.Filled.Reply, "Answered", Modifier.size(16.dp), p.faint)
-                    }
-                    if (e.hasAttachment) Icon(Icons.Default.AttachFile, "Has attachment", Modifier.padding(start = 6.dp).size(16.dp), p.faint)
-                    Text(shortDate(e.receivedAt), Modifier.padding(start = 6.dp), color = p.secondary, fontSize = 14.sp, lineHeight = 18.sp, maxLines = 1)
-                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, Modifier.size(18.dp), p.faint)
+        if (editing) Icon(if (chosen) Icons.Default.CheckCircle else Icons.Outlined.Circle, null, Modifier.padding(end = 12.dp).size(24.dp), if (chosen) p.accent else p.faint)
+        Column(Modifier.weight(1f).drawBehind { drawRoundRect(bar, size = Size(3.5.dp.toPx(), size.height), cornerRadius = CornerRadius(1.75.dp.toPx())) }.padding(start = 13.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Avatar(person, 24.dp, brand = if (outgoing) null else e.brand, site = if (outgoing) null else e.site)
+                Row(Modifier.weight(1f).padding(start = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(who, Modifier.weight(1f, false), color = p.text, fontSize = 16.sp, lineHeight = 21.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (e.isMuted) Icon(Icons.AutoMirrored.Filled.VolumeOff, "Muted", Modifier.size(15.dp), p.faint)
+                    if (e.isAnswered) Icon(Icons.AutoMirrored.Filled.Reply, "Answered", Modifier.size(16.dp), p.faint)
                 }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(e.displaySubject, Modifier.weight(1f), color = p.text, fontSize = 14.5.sp, lineHeight = 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    if (e.isStarred) Icon(Icons.Default.Star, "Starred", Modifier.padding(start = 6.dp).size(17.dp), p.star)
-                }
-                Text(e.preview.ifEmpty { " " }, color = p.secondary, fontSize = 14.5.sp, lineHeight = 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (e.hasAttachment) Icon(Icons.Default.AttachFile, "Has attachment", Modifier.padding(start = 6.dp).size(16.dp), p.faint)
+                if (e.isUnread) Box(Modifier.padding(start = 8.dp).size(9.dp).background(p.accent, CircleShape))
+                Text(shortDate(e.receivedAt), Modifier.padding(start = 7.dp), color = p.secondary, fontSize = 14.sp, lineHeight = 18.sp, maxLines = 1)
+            }
+            Row(Modifier.padding(top = 1.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(e.displaySubject, Modifier.weight(1f), color = p.text, fontSize = 15.5.sp, lineHeight = 20.sp, fontWeight = if (e.isUnread) FontWeight.SemiBold else FontWeight.Normal, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (e.isStarred) Icon(Icons.Default.Star, "Starred", Modifier.padding(start = 6.dp).size(17.dp), p.star)
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                Text(e.preview.ifEmpty { " " }, Modifier.weight(1f), color = p.secondary, fontSize = 15.sp, lineHeight = 20.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                labels.take(2).forEach { LabelChip(it) }
+                if (labels.size > 2) Text("+${labels.size - 2}", Modifier.semantics { contentDescription = "and ${labels.size - 2} more" }, p.secondary, fontSize = 12.sp, lineHeight = 17.sp)
             }
         }
-        HorizontalDivider(Modifier.padding(end = 16.dp), 0.7.dp, p.line)
     }
 }
 
@@ -362,6 +372,29 @@ fun FolderSheet(boxes: List<Mailbox>, current: String?, title: String, dismiss: 
                     Text(box.name, Modifier.weight(1f).padding(horizontal = 14.dp), if (on) palette.accent else palette.text, fontSize = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
                         fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal)
                     if (box.unread > 0) Text("${box.unread}", color = palette.secondary, fontSize = 15.sp)
+                }
+            }
+        }
+    }
+}
+
+/** Stays open, because a message can have several labels. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun LabelSheet(labels: List<Mailbox>, chosen: Set<String>, dismiss: () -> Unit, change: (Mailbox, Boolean) -> Unit) {
+    ModalBottomSheet(dismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = palette.background) {
+        Text("Labels", Modifier.padding(start = 20.dp, bottom = 8.dp).semantics { heading() }, palette.text, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+        if (labels.isEmpty()) Text("There are no labels yet. You can create them in Fastmail.", Modifier.padding(start = 20.dp, end = 20.dp, bottom = 24.dp), palette.secondary, fontSize = 16.sp)
+        LazyColumn {
+            items(folderTree(labels), key = { it.first.id }) { (label, depth) ->
+                val on = label.id in chosen
+                Row(
+                    Modifier.fillMaxWidth().toggleable(on, role = Role.Checkbox) { change(label, it) }.padding(start = (20 + depth * 22).dp, end = 20.dp).height(50.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.AutoMirrored.Filled.Label, null, Modifier.size(23.dp), labelColor(label))
+                    Text(label.name, Modifier.weight(1f).padding(horizontal = 14.dp), palette.text, fontSize = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Checkbox(on, null)
                 }
             }
         }

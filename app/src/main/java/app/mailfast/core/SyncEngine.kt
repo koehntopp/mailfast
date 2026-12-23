@@ -51,6 +51,9 @@ class SyncEngine(val store: Store, val client: JmapClient, private val onChange:
         val boxes = mailboxes(r)
         val inbox = boxes.firstOrNull { it.role == "inbox" } ?: throw MethodError("noInbox", "This account has no inbox.")
         val page = query(JSONObject().put("inMailbox", inbox.id), PAGE)
+        // On a phone that already had mail, whatever is newer than all of it has arrived since.
+        val newest = store.list(inbox.id, limit = 1).firstOrNull()?.receivedAt
+        val arrived = if (newest == null) emptyList() else page.filter { it.isUnread && it.receivedAt > newest && store.email(it.id) == null }
         store.transaction {
             store.clearMail()
             store.mailboxes = boxes
@@ -58,7 +61,7 @@ class SyncEngine(val store: Store, val client: JmapClient, private val onChange:
             page.forEach(store::merge)
             store.setWindow(inbox.id, page.lastOrNull()?.receivedAt, page.size < PAGE)
         }
-        return emptyList()
+        return arrived.reversed()
     }
 
     private suspend fun delta(start: String): List<Email> {
@@ -204,6 +207,32 @@ class SyncEngine(val store: Store, val client: JmapClient, private val onChange:
         val args = JSONObject().put("ids", JSONArray(part)).put("properties", JSONArray(listOf("id", Bimi.LOGO)))
         client.call(MethodCall("Email/get", args, "l"))["l"].objects("list").map { it.getString("id") to it.str(Bimi.LOGO)?.let(Bimi::svg) }
     }.toMap()
+
+    private val contactsLock = Mutex()
+
+    /** Brings the contacts up to date. Returns whether anything changed. Usually this is one tiny request. */
+    suspend fun syncContacts(): Boolean = contactsLock.withLock {
+        if (!client.auth.credentials.contacts) return false
+        val state = client.call(MethodCall("ContactCard/get", JSONObject().put("ids", JSONArray()), "s"), contacts = true)["s"].getString("state")
+        if (state == store.contactState) return false
+        // Contacts rarely change, so any change fetches them all. The state was read first: later changes show up next time.
+        val found = mutableListOf<Contact>()
+        var position = 0
+        while (true) {
+            val r = client.call(
+                MethodCall("ContactCard/query", JSONObject().put("position", position).put("limit", 250), "q"),
+                MethodCall("ContactCard/get", JSONObject().put("#ids", ref("q", "ContactCard/query", "/ids"))
+                    .put("properties", JSONArray(listOf("id", "name", "nicknames", "organizations", "emails"))), "g"),
+                contacts = true,
+            )
+            r["g"].objects("list").flatMapTo(found, Contact::of)
+            val size = r["q"].strings("ids").size
+            if (size == 0) break
+            position += size
+        }
+        store.setContacts(found, state)
+        true
+    }
 
     // Sending
 

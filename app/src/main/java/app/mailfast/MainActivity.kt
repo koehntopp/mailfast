@@ -49,6 +49,7 @@ import app.mailfast.ui.HomeScreen
 import app.mailfast.ui.LocalPictures
 import app.mailfast.ui.LoginScreen
 import app.mailfast.ui.Overlay
+import app.mailfast.ui.PdfScreen
 import app.mailfast.ui.Pictures
 import app.mailfast.ui.ReaderScreen
 import app.mailfast.ui.SettingsScreen
@@ -111,6 +112,7 @@ private fun Root(model: MailViewModel) {
     CompositionLocalProvider(LocalPictures provides pictures) { Box(Modifier.fillMaxSize().background(palette.background)) {
         Box(if (covered) Modifier.clearAndSetSemantics { } else Modifier) { HomeScreen(model) }
         Overlay(model.openId) { id -> ReaderScreen(model, id) }
+        Overlay(model.pdf) { PdfScreen(model, it) }
         Overlay(if (model.showSettings) Unit else null) { SettingsScreen(model) }
         Overlay(model.draft, key = { Unit }, fromBottom = true) { ComposeScreen(model, it) }
         SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = if (covered) 60.dp else 84.dp).imePadding())

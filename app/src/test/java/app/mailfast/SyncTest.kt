@@ -3,6 +3,7 @@ package app.mailfast
 import android.app.Application
 import androidx.test.core.app.ApplicationProvider
 import androidx.compose.ui.graphics.asAndroidBitmap
+import app.mailfast.background.Notifications
 import app.mailfast.core.*
 import kotlinx.coroutines.*
 import org.json.JSONArray
@@ -29,6 +30,7 @@ class SyncTest {
     private val arrived = mutableListOf<Email>()
 
     @Before fun start() {
+        okhttp3.OkHttp.initialize(ApplicationProvider.getApplicationContext()) // Android does this when the app starts
         val port = ServerSocket(0).use { it.localPort }
         base = "http://127.0.0.1:$port"
         val script = listOf("tools/mock_jmap.py", "../tools/mock_jmap.py").map(::File).first { it.exists() }
@@ -40,7 +42,7 @@ class SyncTest {
 
     @After fun stop() { store.close(); server.destroy() }
 
-    private fun connect(url: String) = SyncEngine(store, JmapClient(Auth(Credentials(url, "", "", "demo")) {}), {}, { arrived += it })
+    private fun connect(url: String) = SyncEngine(store, JmapClient(Auth(Credentials(url, "", "", "demo", contacts = true)) {}), {}, { arrived += it })
     private fun http(path: String, body: JSONObject? = null): String {
         val c = URI(base + path).toURL().openConnection() as HttpURLConnection
         if (body != null) { c.requestMethod = "POST"; c.doOutput = true; c.outputStream.use { it.write(body.toString().toByteArray()) } }
@@ -115,6 +117,66 @@ class SyncTest {
         connect(base).run { sync(); openMailbox("ar") }
         assertEquals(id, store.list("ar").single().id)
         assertFalse(store.email(id)!!.isUnread)
+    }
+
+    @Test fun smallPdfsAreFetchedAheadOnce() = runBlocking {
+        engine.sync()
+        fun file(name: String, type: String, size: Int) = JSONObject().put("name", name).put("type", type).put("size", size).put("data", "JVBERi0=")
+        http("/ctl/deliver", JSONObject().put("name", "A").put("email", "a@example.com").put("subject", "Files").put("text", "Hi").put("files", JSONArray(listOf(
+            file("small.pdf", "application/pdf", 9), file("../../odd.PDF", "application/octet-stream", 9), file("large.pdf", "application/pdf", 9_000_000), file("notes.txt", "text/plain", 9)))))
+        engine.sync()
+        val all = store.body(inbox().first { it.subject == "Files" }.id)!!.listed
+        assertEquals(listOf(true, true, true, false), all.map(Attachments::isPdf))
+        val attachments = Attachments(ApplicationProvider.getApplicationContext())
+        attachments.clear()
+        Attachments.supported = false
+        attachments.prepare(engine.client, all)
+        assertFalse("not fetched where they cannot be shown", all.any(attachments::isHere))
+        Attachments.supported = true
+        repeat(2) { attachments.prepare(engine.client, all) }
+        assertEquals("only the small PDFs", listOf(true, true, false, false), all.map(attachments::isHere))
+        fun downloads() = JSONArray(http("/ctl/log")).strings().count { it == "download" }
+        assertEquals("and only once", 2, downloads())
+        val file = attachments.file(engine.client, all[1])
+        assertEquals("%PDF-", file.readText())
+        assertTrue("a name cannot leave the folder", file.canonicalPath.startsWith(File(ApplicationProvider.getApplicationContext<Application>().cacheDir, "attachments").canonicalPath + "/"))
+        assertEquals(2, downloads())
+        attachments.clear()
+        assertFalse(attachments.isHere(all[0]))
+    }
+
+    @Test fun aRowShowsOnlyLabelsThatSaySomething() = runBlocking {
+        engine.sync()
+        fun box(id: String, role: String?) = Mailbox(id, id, role, null, 0, 0)
+        val all = listOf(box("in", "inbox"), box("work", null), box("home", null), box("other", null))
+        val e = inbox().first().copy(mailboxIds = setOf("in", "home", "work", "gone"))
+        assertEquals(listOf("work", "home"), e.labels(all, "in").map { it.id })
+        assertEquals("not the label being looked at", listOf("home"), e.labels(all, "work").map { it.id })
+        assertEquals("both in search results", 2, e.labels(all, null).size)
+    }
+
+    @Test fun labelsAreAddedAndRemovedOneByOne() = runBlocking {
+        engine.sync()
+        val id = inbox()[0].id
+        fun boxes() = store.email(id)!!.mailboxIds
+        store.label(id, "tv", true)
+        store.label(id, "rc", true)
+        assertEquals("the inbox is not lost", setOf("in", "tv", "rc"), boxes())
+        val waiting = store.nextOps(10).map { it.op }
+        assertEquals("changes can be stored and read back", waiting, waiting.map { MailOp.of(it.json()) })
+        engine.sync()
+        assertEquals(setOf("in", "tv", "rc"), boxes())
+        store.label(id, "tv", false)
+        store.perform(MailOp.Label("in", false), listOf(id))
+        engine.sync()
+        assertEquals(setOf("rc"), boxes())
+        store.label(id, "rc", false)
+        assertEquals("mail must be somewhere", setOf("ar"), boxes())
+        engine.sync()
+        assertTrue(store.nextOps(10).isEmpty())
+        store.wipe()
+        connect(base).run { sync(); openMailbox("ar") }
+        assertEquals("the server agrees", setOf("ar"), boxes())
     }
 
     @Test fun rejectedChangeFallsBackToServer() = runBlocking {
@@ -196,6 +258,54 @@ class SyncTest {
         assertNull("two senders", Bimi.brand(listOf(bimi, dmarc), listOf(Address(null, "a@shop.example"), Address(null, "b@shop.example"))))
     }
 
+    @Test fun websitesNeedAConfirmedSender() {
+        fun site(vararg headers: String, from: String = "news@shop.example") = Bimi.site(headers.toList(), listOf(Address("Shop", from)))
+        val signed = "$mx dkim=pass (2048-bit key) header.d=mg.shop.example; dmarc=none header.from=shop.example"
+        assertEquals("no logo certificate needed", "shop.example", site(dmarc))
+        assertEquals("always the main domain", "shop.example", site(dmarc.replace("header.from=shop", "header.from=you123.shop"), from = "a@you123.shop.example"))
+        assertEquals("shop.co.uk", site(dmarc.replace("shop.example", "mail.shop.co.uk"), from = "a@mail.shop.co.uk"))
+        assertEquals("no policy, but signed by the company", "shop.example", site(signed))
+        val refused = mapOf(
+            "no headers" to site(),
+            "dmarc failed" to site(dmarc.replace("dmarc=pass", "dmarc=fail")),
+            "signed by another" to site(signed.replace("mg.shop", "mg.other")),
+            "signed, but failed the policy" to site(signed.replace("dmarc=none", "dmarc=fail")),
+            "other sender" to site(dmarc, from = "a@evil.example"),
+            "another server's word" to site(dmarc.replace(mx, "mx.evil.example;")),
+            "mail provider" to site(dmarc.replace("shop.example", "gmail.com"), from = "a@gmail.com"),
+            "mail provider in another country" to site(dmarc.replace("shop.example", "yahoo.co.uk"), from = "a@yahoo.co.uk"),
+        )
+        assertEquals(emptyMap<String, String?>(), refused.filterValues { it != null })
+    }
+
+    @Test @GraphicsMode(GraphicsMode.Mode.NATIVE) fun websiteIconsAreFetchedOnce() = runBlocking {
+        engine.sync()
+        fun mail(domain: String) = company(domain, "", JSONArray(listOf(dmarc.replace("shop.example", domain))))
+        val id = mail("mail.paper.example")
+        mail("market.example"); mail("nothing.example")
+        engine.sync()
+        assertEquals("paper.example", store.email(id)!!.site)
+        val avatars = Avatars(ApplicationProvider.getApplicationContext())
+        val sites = inbox().mapNotNull { it.site }
+        assertEquals(setOf("paper.example", "market.example", "nothing.example"), sites.toSet())
+        avatars.prepareSites(sites, base)
+        assertNotNull("named by the page", avatars.storedSite("paper.example"))
+        assertNotNull("in the usual place", avatars.storedSite("market.example"))
+        assertNull(avatars.storedSite("nothing.example"))
+        val asked = JSONArray(http("/ctl/log")).strings().filter { it.startsWith("/site/") }
+        assertEquals("one request where the usual place is enough", 1, asked.count { "market" in it })
+        avatars.prepareSites(sites, base)
+        assertEquals("answers are kept, also the empty ones", asked.size, JSONArray(http("/ctl/log")).strings().count { it.startsWith("/site/") })
+        avatars.clear()
+        assertThrows("nothing inside the home network", java.io.IOException::class.java) { SiteIcons(okhttp3.OkHttpClient()).find("127.0.0.1") }
+        for (a in listOf("127.0.0.1", "10.0.0.5", "192.168.1.1", "172.16.0.1", "169.254.1.1", "100.64.0.1", "::1", "fd00::1", "fe80::1"))
+            assertFalse(a, SiteIcons.isPublic(java.net.InetAddress.getByName(a)))
+        assertTrue(SiteIcons.isPublic(java.net.InetAddress.getByName("8.8.8.8")))
+        // A change from another device must not lose the website.
+        patch(id, "keywords", "\$seen"); engine.sync()
+        assertEquals("paper.example", store.email(id)!!.site)
+    }
+
     private fun company(domain: String, svg: String, auth: JSONArray? = null) = JSONObject(http("/ctl/deliver", JSONObject().put("name", "Shop")
         .put("email", "news@$domain").put("subject", domain).put("text", "Hi").put("svg", svg).putOpt("auth", auth))).getString("id")
 
@@ -241,6 +351,65 @@ class SyncTest {
         assertEquals(50, inbox().size)
         assertFalse(store.email(waiting)!!.isUnread)
         assertTrue(store.nextOps(1).isEmpty())
+    }
+
+    @Test fun fullRefreshStillReportsNewMail() = runBlocking {
+        engine.sync()
+        assertTrue("a first sync is not news", arrived.isEmpty())
+        Thread.sleep(1100) // the server counts in whole seconds
+        val fresh = deliver("While away")
+        http("/ctl/forget", JSONObject())
+        engine.sync()
+        assertEquals(listOf(fresh), arrived.map { it.id })
+        store.emailState = null
+        engine.sync()
+        assertEquals("reported once", 1, arrived.size)
+    }
+
+    @Test fun onlyUnreadMailPutsADotOnTheIcon() {
+        val context = ApplicationProvider.getApplicationContext<Application>()
+        Notifications.createChannels(context)
+        val manager = context.getSystemService(android.app.NotificationManager::class.java)
+        fun dot(unread: Int) = manager.getNotificationChannel(Notifications.service(context, unread).channelId).canShowBadge()
+        assertFalse(dot(0))
+        assertTrue(dot(3))
+        assertEquals(3, Notifications.service(context, 3).number)
+        assertEquals("1 unread message", Notifications.service(context, 1).extras.getString("android.title"))
+    }
+
+    @Test fun contactsAreFetchedOnceAndFound() = runBlocking {
+        engine.sync()
+        assertTrue(engine.syncContacts())
+        assertEquals("one entry per address, none for cards without one", 5, store.contactCount())
+        http("/ctl/clearlog", JSONObject())
+        assertFalse(engine.syncContacts())
+        assertEquals("nothing changed, one request", listOf("ContactCard/get"), JSONArray(http("/ctl/log")).strings())
+        val people = store.people()
+        fun find(typed: String, vararg without: String) = people.find(typed, without.toSet()).map { it.formatted }
+        assertEquals("accents do not matter, preferred address first", listOf("Zoë Köhler <zoe@example.com>", "Zoë Köhler <zoe.work@example.com>"), find("kohl"))
+        assertEquals(listOf("Zoë Köhler <zoe.work@example.com>"), find("zoë kö", "zoe@example.com"))
+        assertEquals("the parts of a name are put in order", listOf("Anna Meyer <am@example.com>"), find("mey an"))
+        assertEquals("nickname", listOf("Anna Meyer <am@example.com>"), find("mum"))
+        assertEquals("company", listOf("Railway Company <tickets@example.com>"), find("railw"))
+        assertEquals("a contact replaces the same address from mail", listOf("Alisa Gito-Contact <Alisa@example.com>"), find("gito"))
+        assertEquals("people from mail are still found", listOf("Nawimbe Mbape <nawimbe@example.com>"), find("mbape"))
+        assertEquals("beginnings of words come before the middle", "Anna Meyer <am@example.com>", find("am").first())
+        assertTrue(find(" ").isEmpty())
+        http("/ctl/contact", JSONObject("""{"id":"K9","name":{"full":"New Friend"},"emails":{"x":{"address":"nf@example.com"}}}"""))
+        assertTrue(engine.syncContacts())
+        assertEquals(1, store.people().find("new friend").size)
+        store.wipe()
+        assertEquals(0, store.contactCount())
+    }
+
+    @Test fun olderSignInsKeepWorkingWithoutContacts() = runBlocking {
+        val old = Credentials.of(JSONObject().put("server", base).put("clientId", "").put("refresh", "").put("access", "demo"))
+        assertFalse(old.contacts)
+        val before = SyncEngine(store, JmapClient(Auth(old) {}), {}, {})
+        before.sync()
+        assertFalse(before.syncContacts())
+        assertFalse(JSONArray(http("/ctl/log")).strings().any { it.startsWith("Contact") })
+        assertEquals(1, store.people().find("mbape").size)
     }
 
     @Test fun searchAsksTheServer() = runBlocking {

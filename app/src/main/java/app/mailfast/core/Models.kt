@@ -78,11 +78,16 @@ data class Email(
     val references: List<String>,
     /** Which verified company logo belongs to this message, if any. See [Bimi]. */
     val brand: String? = null,
+    /** The website of the confirmed sender, for its icon. See [Bimi.site]. */
+    val site: String? = null,
 ) {
     val isUnread get() = "\$seen" !in keywords
     val isStarred get() = "\$flagged" in keywords
     val isMuted get() = "\$muted" in keywords
     val isAnswered get() = "\$answered" in keywords
+
+    /** The labels to show on this message. Folders with a job of their own are none, and [open] is on every message in view. */
+    fun labels(all: List<Mailbox>, open: String?) = all.filter { it.role == null && it.id in mailboxIds && it.id != open }
     val sender get() = from.firstOrNull() ?: Address(null, "")
     val displaySubject get() = subject.ifBlank { "(no subject)" }
 
@@ -93,7 +98,7 @@ data class Email(
             .put("subject", subject).put("receivedAt", Instant.ofEpochMilli(receivedAt).toString())
             .put("preview", preview).put("hasAttachment", hasAttachment)
             .put("messageId", JSONArray(messageId)).put("references", JSONArray(references))
-            .putOpt("brand", brand)
+            .putOpt("brand", brand).putOpt("site", site)
     }
 
     companion object {
@@ -105,7 +110,8 @@ data class Email(
             return Email(o.getString("id"), o.trueKeys("mailboxIds"), o.trueKeys("keywords"), list("from"), list("to"),
                 list("cc"), list("replyTo"), o.str("subject").orEmpty(), Instant.parse(o.getString("receivedAt")).toEpochMilli(),
                 o.str("preview").orEmpty().trim(), o.optBoolean("hasAttachment"), o.strings("messageId"), o.strings("references"),
-                if (o.has(Bimi.VERDICT)) Bimi.brand(o.strings(Bimi.VERDICT), list("from")) else o.str("brand"))
+                if (o.has(Bimi.VERDICT)) Bimi.brand(o.strings(Bimi.VERDICT), list("from")) else o.str("brand"),
+                if (o.has(Bimi.VERDICT)) Bimi.site(o.strings(Bimi.VERDICT), list("from")) else o.str("site"))
         }
 
         /** Applies the only two properties of a message that can change. */
@@ -177,6 +183,8 @@ data class Identity(val id: String, val name: String, val email: String) {
 sealed interface MailOp {
     data class Keyword(val name: String, val on: Boolean) : MailOp
     data class Move(val from: String, val to: String) : MailOp
+    /** Adds or removes one label and leaves the others alone, also those changed elsewhere in the meantime. */
+    data class Label(val id: String, val on: Boolean) : MailOp
     data class SetMailboxes(val ids: Set<String>) : MailOp
     data object Destroy : MailOp
 
@@ -184,23 +192,26 @@ sealed interface MailOp {
     fun apply(e: Email): Email? = when (this) {
         is Keyword -> e.copy(keywords = if (on) e.keywords + name else e.keywords - name)
         is Move -> e.copy(mailboxIds = e.mailboxIds - from + to)
+        is Label -> e.copy(mailboxIds = if (on) e.mailboxIds + id else e.mailboxIds - id)
         is SetMailboxes -> e.copy(mailboxIds = ids)
         Destroy -> null
     }
 
-    fun setArguments(id: String): JSONObject {
+    fun setArguments(email: String): JSONObject {
         val patch = when (this) {
             is Keyword -> JSONObject().put("keywords/$name", if (on) true else JSONObject.NULL)
             is Move -> JSONObject().put("mailboxIds/$from", JSONObject.NULL).put("mailboxIds/$to", true)
+            is Label -> JSONObject().put("mailboxIds/$id", if (on) true else JSONObject.NULL)
             is SetMailboxes -> JSONObject().put("mailboxIds", ids.trueMap())
-            Destroy -> return JSONObject().put("destroy", JSONArray(listOf(id)))
+            Destroy -> return JSONObject().put("destroy", JSONArray(listOf(email)))
         }
-        return JSONObject().put("update", JSONObject().put(id, patch))
+        return JSONObject().put("update", JSONObject().put(email, patch))
     }
 
     fun json(): JSONObject = when (this) {
         is Keyword -> JSONObject().put("t", "keyword").put("name", name).put("on", on)
         is Move -> JSONObject().put("t", "move").put("from", from).put("to", to)
+        is Label -> JSONObject().put("t", "label").put("id", id).put("on", on)
         is SetMailboxes -> JSONObject().put("t", "set").put("ids", JSONArray(ids.toList()))
         Destroy -> JSONObject().put("t", "destroy")
     }
@@ -209,6 +220,7 @@ sealed interface MailOp {
         fun of(o: JSONObject): MailOp = when (o.getString("t")) {
             "keyword" -> Keyword(o.getString("name"), o.getBoolean("on"))
             "move" -> Move(o.getString("from"), o.getString("to"))
+            "label" -> Label(o.getString("id"), o.getBoolean("on"))
             "set" -> SetMailboxes(o.strings("ids").toSet())
             else -> Destroy
         }

@@ -8,6 +8,7 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import app.mailfast.core.Address
+import app.mailfast.core.Attachment
 import app.mailfast.core.Draft
 import app.mailfast.core.Email
 import app.mailfast.core.Identity
@@ -158,10 +159,14 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
         store.email(id)?.takeIf { it.isUnread }?.let { mark(listOf(it), "\$seen", true) }
     }
 
-    fun close() { openId = null }
+    /** The attached PDF on screen. */
+    var pdf by mutableStateOf<Attachment?>(null)
+
+    fun close() { openId = null; pdf = null }
 
     fun openFromOutside(id: String) {
         showSettings = false
+        pdf = null
         if (store.email(id) != null) open(id)
     }
 
@@ -182,6 +187,10 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
             }
         })
     }
+
+    /** Folders with a job of their own, like Inbox or Trash, are not labels. */
+    val labels get() = mailboxes.filter { it.role == null }
+    fun label(e: Email, label: Mailbox, on: Boolean) { viewModelScope.launch(Dispatchers.IO) { repo.label(e.id, label.id, on) } }
 
     fun box(role: String) = mailboxes.firstOrNull { it.role == role }
     fun archive(mail: List<Email>) = box("archive")?.let { move(mail, it) } ?: notices.trySend(Notice("This account has no Archive folder."))
@@ -293,7 +302,7 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
     fun finishSignIn(answer: Uri) = signInStep { repo.finishSignIn(answer); identities = store.identities }
 
     fun signedOut() {
-        openId = null; showSettings = false; draft = null; query = ""; results = emptyList(); emails = emptyList(); mailbox = null
+        openId = null; pdf = null; showSettings = false; draft = null; query = ""; results = emptyList(); emails = emptyList(); mailbox = null
         identities = emptyList(); favourites = 0; selected.value = null
     }
 

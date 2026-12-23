@@ -8,7 +8,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /** The on-disk mail cache. The screens only ever read from here, never from the network. */
-class Store(context: Context, name: String? = "mail.db") : SQLiteOpenHelper(context, name, null, 2) {
+class Store(context: Context, name: String? = "mail.db") : SQLiteOpenHelper(context, name, null, 4) {
     init { setWriteAheadLoggingEnabled(name != null) }
 
     override fun onCreate(db: SQLiteDatabase) {
@@ -19,11 +19,17 @@ class Store(context: Context, name: String? = "mail.db") : SQLiteOpenHelper(cont
         db.execSQL("CREATE INDEX membership_email ON membership(email)")
         // Bodies are split into chunks because Android cannot read a database row larger than about 2 MB.
         db.execSQL("CREATE TABLE body(id TEXT, part INTEGER, json TEXT, PRIMARY KEY(id, part)) WITHOUT ROWID")
+        createContacts(db)
         db.execSQL("CREATE TABLE ops(seq INTEGER PRIMARY KEY AUTOINCREMENT, email TEXT, json TEXT)")
     }
 
-    /** Version 2 knows company logos. Forgetting the state makes the next sync fetch the list afresh; until then the old one stays. */
-    override fun onUpgrade(db: SQLiteDatabase, old: Int, new: Int) = db.execSQL("DELETE FROM kv WHERE key='emailState'")
+    /** Versions 2 and 4 know more about senders. Forgetting the state makes the next sync fetch the list afresh; until then the old one stays. */
+    override fun onUpgrade(db: SQLiteDatabase, old: Int, new: Int) {
+        if (old < 4) db.execSQL("DELETE FROM kv WHERE key='emailState'")
+        if (old < 3) createContacts(db)
+    }
+
+    private fun createContacts(db: SQLiteDatabase) = db.execSQL("CREATE TABLE IF NOT EXISTS contact(email TEXT, name TEXT, hints TEXT)")
 
     fun <T> transaction(work: () -> T): T {
         val db = writableDatabase
@@ -103,6 +109,22 @@ class Store(context: Context, name: String? = "mail.db") : SQLiteOpenHelper(cont
         query("SELECT json FROM email ORDER BY received DESC LIMIT 1000") { Email.of(JSONObject(it.getString(0))) }
             .flatMap { it.from + it.to + it.cc }.filter { it.email.isNotEmpty() }.distinctBy { it.email.lowercase() }
 
+    // Contacts
+
+    val contactState: String? get() = get("contactState")
+
+    fun setContacts(all: List<Contact>, state: String) = transaction {
+        exec("DELETE FROM contact")
+        for (c in all) exec("INSERT INTO contact VALUES(?,?,?)", c.address.email, c.address.name, c.hints)
+        set("contactState", state)
+    }
+
+    fun contacts(): List<Contact> = query("SELECT email, name, hints FROM contact") { Contact(Address(it.getString(1), it.getString(0)), it.getString(2)) }
+
+    fun contactCount(): Int = query("SELECT COUNT(*) FROM contact") { it.getInt(0) }.first()
+
+    fun people() = People(contacts(), correspondents())
+
     private fun write(e: Email) {
         exec("INSERT OR REPLACE INTO email VALUES(?,?,?)", e.id, e.receivedAt, e.json().toString())
         exec("DELETE FROM membership WHERE email=?", e.id)
@@ -126,7 +148,7 @@ class Store(context: Context, name: String? = "mail.db") : SQLiteOpenHelper(cont
         exec("DELETE FROM kv WHERE key LIKE 'floor:%' OR key LIKE 'end:%' OR key LIKE 'starred:%'")
     }
 
-    fun wipe() = transaction { clearMail(); exec("DELETE FROM kv"); exec("DELETE FROM ops") }
+    fun wipe() = transaction { clearMail(); exec("DELETE FROM kv"); exec("DELETE FROM ops"); exec("DELETE FROM contact") }
 
     // Bodies
 
@@ -161,6 +183,13 @@ class Store(context: Context, name: String? = "mail.db") : SQLiteOpenHelper(cont
             exec("INSERT INTO ops(email,json) VALUES(?,?)", id, op.json().toString())
         }
         mailboxes = mailboxes.map { it.copy(unread = unread[it.id] ?: it.unread) }
+    }
+
+    /** Mail must be somewhere, so whatever loses its last label goes to the archive. */
+    fun label(id: String, label: String, on: Boolean) = transaction {
+        val last = email(id)?.mailboxIds == setOf(label)
+        val rest = (mailbox("archive") ?: mailbox("inbox"))?.id
+        perform(if (!on && last && rest != null) MailOp.Move(label, rest) else MailOp.Label(label, on), listOf(id))
     }
 
     private fun op(c: Cursor) = QueuedOp(c.getLong(0), c.getString(1), MailOp.of(JSONObject(c.getString(2))))
