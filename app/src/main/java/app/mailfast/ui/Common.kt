@@ -57,14 +57,14 @@ import app.mailfast.core.Address
 import app.mailfast.core.Mailbox
 
 @Immutable
-class Palette(val background: Color, val field: Color, val text: Color, val secondary: Color, val faint: Color, val line: Color, val accent: Color) {
+class Palette(val background: Color, val field: Color, val text: Color, val read: Color, val secondary: Color, val faint: Color, val line: Color, val accent: Color) {
     val star = Color(0xFFFFC107)
     val red = Color(0xFFFF3B30)
     val green = Color(0xFF34C759)
 }
 
-private val light = Palette(Color.White, Color(0xFFE9EAEE), Color.Black, Color(0xFF747B86), Color(0xFFA3A9B3), Color(0xFFE6E7EA), Color(0xFF007AFF))
-private val dark = Palette(Color.Black, Color(0xFF1C1C1F), Color(0xFFF2F2F5), Color(0xFF9A9FA8), Color(0xFF6E737C), Color(0xFF26272B), Color(0xFF3B96FF))
+private val light = Palette(Color.White, Color(0xFFE9EAEE), Color.Black, Color(0xFF454A54), Color(0xFF747B86), Color(0xFFA3A9B3), Color(0xFFE6E7EA), Color(0xFF007AFF))
+private val dark = Palette(Color.Black, Color(0xFF1C1C1F), Color(0xFFF2F2F5), Color(0xFFB9BDC6), Color(0xFF9A9FA8), Color(0xFF6E737C), Color(0xFF26272B), Color(0xFF3B96FF))
 private val LocalPalette = staticCompositionLocalOf { light }
 val palette: Palette @Composable @ReadOnlyComposable get() = LocalPalette.current
 

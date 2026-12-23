@@ -13,11 +13,12 @@ and no arrows. A chosen row gets a rounded grey ground.
 
 The colour is worked out from the address, so a sender keeps it. Initials use the same colour on a pale ground, everywhere in the app.
 
-The picture did not show unread mail, stars or attachments. An unread message has a blue dot before the time and a bold subject. The star and paper clip stay on the right.
+The picture did not show unread mail, stars or attachments. An unread message has a blue dot before the time, and its sender, subject and time are strong. On a read message all three are plain and grey. (Until 1.14 the sender was bold on every row, and the owner found the two hard to tell apart.) The bar and the picture stay as they are, because they show who wrote. The star and paper clip stay on the right.
 
 ## Rejected
 
 - The mail service icons in the picture: the owner did not want them, and there is only one account.
+- Bold type without the dot, as in a second picture: easy to miss on a single row or in large type.
 - Bold subjects on every row, as in the picture: read and unread mail would look too much alike.
 
 ## Consequences

@@ -230,6 +230,8 @@ private fun EmailRow(e: Email, labels: List<Mailbox>, outgoing: Boolean, editing
     val person = if (outgoing) e.to.firstOrNull() ?: e.sender else e.sender
     val who = if (outgoing && e.to.isNotEmpty()) "To: " + e.to.joinToString { it.display } else e.sender.display
     val bar = senderColor(person)
+    val ink = if (e.isUnread) p.text else p.read
+    val weight = if (e.isUnread) FontWeight.SemiBold else FontWeight.Normal
     Row(
         Modifier.fillMaxWidth().background(p.background).padding(horizontal = 8.dp).clip(RoundedCornerShape(12.dp)).background(if (chosen) p.field else p.background)
             .combinedClickable(onClick = onClick, onLongClick = onLongClick)
@@ -242,16 +244,16 @@ private fun EmailRow(e: Email, labels: List<Mailbox>, outgoing: Boolean, editing
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Avatar(person, 24.dp, brand = if (outgoing) null else e.brand, site = if (outgoing) null else e.site)
                 Row(Modifier.weight(1f).padding(start = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(who, Modifier.weight(1f, false), color = p.text, fontSize = 16.sp, lineHeight = 21.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(who, Modifier.weight(1f, false), color = ink, fontSize = 16.sp, lineHeight = 21.sp, fontWeight = weight, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     if (e.isMuted) Icon(Icons.AutoMirrored.Filled.VolumeOff, "Muted", Modifier.size(15.dp), p.faint)
                     if (e.isAnswered) Icon(Icons.AutoMirrored.Filled.Reply, "Answered", Modifier.size(16.dp), p.faint)
                 }
                 if (e.hasAttachment) Icon(Icons.Default.AttachFile, "Has attachment", Modifier.padding(start = 6.dp).size(16.dp), p.faint)
                 if (e.isUnread) Box(Modifier.padding(start = 8.dp).size(9.dp).background(p.accent, CircleShape))
-                Text(shortDate(e.receivedAt), Modifier.padding(start = 7.dp), color = p.secondary, fontSize = 14.sp, lineHeight = 18.sp, maxLines = 1)
+                Text(shortDate(e.receivedAt), Modifier.padding(start = 7.dp), color = if (e.isUnread) p.text else p.secondary, fontSize = 14.sp, lineHeight = 18.sp, maxLines = 1)
             }
             Row(Modifier.padding(top = 1.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(e.displaySubject, Modifier.weight(1f), color = p.text, fontSize = 15.5.sp, lineHeight = 20.sp, fontWeight = if (e.isUnread) FontWeight.SemiBold else FontWeight.Normal, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(e.displaySubject, Modifier.weight(1f), color = ink, fontSize = 15.5.sp, lineHeight = 20.sp, fontWeight = weight, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (e.isStarred) Icon(Icons.Default.Star, "Starred", Modifier.padding(start = 6.dp).size(17.dp), p.star)
             }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
