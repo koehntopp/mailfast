@@ -1,0 +1,303 @@
+package app.mailfast.ui
+
+import android.annotation.SuppressLint
+import android.content.ActivityNotFoundException
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.text.format.Formatter
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.*
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.outlined.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withLink
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.FileProvider
+import androidx.core.net.toUri
+import app.mailfast.MailViewModel
+import app.mailfast.core.Address
+import app.mailfast.core.Attachment
+import app.mailfast.core.Body
+import app.mailfast.core.Email
+import app.mailfast.core.JmapClient
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import java.io.ByteArrayInputStream
+import java.io.IOException
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.format.FormatStyle
+
+@Composable
+fun ReaderScreen(model: MailViewModel, id: String) {
+    val store = model.repo.store
+    val version by model.repo.version.collectAsState()
+    val engine by model.repo.engine.collectAsState()
+    var email by remember { mutableStateOf(store.email(id)) }
+    LaunchedEffect(version) { withContext(Dispatchers.IO) { store.email(id) }?.let { email = it } }
+    var body by remember { mutableStateOf(store.body(id)) }
+    var problem by remember { mutableStateOf<String?>(null) }
+    var attempt by remember { mutableIntStateOf(0) }
+    LaunchedEffect(attempt) {
+        if (body?.truncated == false) return@LaunchedEffect
+        problem = null
+        try { body = model.repo.engine.value?.body(id) } catch (e: IOException) { problem = MailViewModel.explain(e) }
+    }
+    var menu by remember { mutableStateOf(false) }
+    var moving by remember { mutableStateOf(false) }
+    var deleting by remember { mutableStateOf(false) }
+    var images by remember { mutableStateOf(model.repo.remoteImages) }
+    BackHandler { model.close() }
+    val e = email ?: return
+
+    fun leaving(action: () -> Unit) { model.close(); action() }
+    Scaffold(
+        containerColor = palette.background,
+        topBar = {
+            Row(Modifier.background(palette.background).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)).fillMaxWidth().height(56.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                BarButton(Icons.AutoMirrored.Filled.ArrowBack, "Back") { model.close() }
+                Spacer(Modifier.weight(1f))
+                BarButton(if (e.isStarred) Icons.Default.Star else Icons.Outlined.StarOutline, if (e.isStarred) "Remove star" else "Star", if (e.isStarred) palette.star else palette.accent) { model.mark(listOf(e), "\$flagged", !e.isStarred) }
+                BarButton(Icons.Outlined.Archive, "Archive") { leaving { model.archive(listOf(e)) } }
+                BarButton(Icons.Outlined.Delete, "Delete") { if (model.box("trash")?.id in e.mailboxIds) deleting = true else leaving { model.trash(listOf(e)) } }
+                Box {
+                    BarButton(Icons.Default.MoreVert, "More") { menu = true }
+                    DropdownMenu(menu, { menu = false }) {
+                        @Composable fun item(label: String, run: () -> Unit) = DropdownMenuItem({ Text(label) }, { menu = false; run() })
+                        item("Mark as unread") { leaving { model.mark(listOf(e), "\$seen", false) } }
+                        item("Move to…") { moving = true }
+                        item(if (e.isMuted) "Unmute" else "Mute") { model.mark(listOf(e), "\$muted", !e.isMuted) }
+                        model.box("junk")?.takeIf { it.id !in e.mailboxIds }?.let { junk -> item("Report spam") { leaving { model.move(listOf(e), junk) } } }
+                    }
+                }
+            }
+        },
+        bottomBar = {
+            Column(Modifier.background(palette.background)) {
+                HorizontalDivider(thickness = 0.7.dp, color = palette.line)
+                Row(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.navigationBars).height(56.dp), Arrangement.SpaceEvenly, Alignment.CenterVertically) {
+                    val ready = body != null
+                    ReplyButton(Icons.AutoMirrored.Outlined.Reply, "Reply", ready) { model.reply(e, false) }
+                    if (e.to.size + e.cc.size > 1) ReplyButton(Icons.AutoMirrored.Outlined.ReplyAll, "Reply all", ready) { model.reply(e, true) }
+                    ReplyButton(Icons.AutoMirrored.Outlined.Forward, "Forward", ready) { model.forward(e) }
+                }
+            }
+        },
+    ) { padding ->
+        Column(Modifier.padding(padding).fillMaxSize().verticalScroll(rememberScrollState())) {
+            MessageHeader(e)
+            val b = body
+            when {
+                b != null -> {
+                    b.listed.forEach { AttachmentRow(model, it) }
+                    if (b.html != null) {
+                        if (!images && hasRemoteImages(b.html)) Row(
+                            Modifier.padding(horizontal = 16.dp, vertical = 6.dp).fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(palette.field).clickable { images = true }.padding(12.dp),
+                            Arrangement.SpaceBetween,
+                        ) {
+                            Text("Remote images are hidden", color = palette.secondary, fontSize = 14.sp)
+                            Text("Show", color = palette.accent, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                        engine?.let { HtmlView(b, images, it.client) }
+                    } else SelectionContainer {
+                        Text(linked(b.text.trimEnd()), Modifier.padding(16.dp), palette.text, fontSize = 16.sp, lineHeight = 23.sp)
+                    }
+                }
+                problem != null -> Column(Modifier.fillMaxWidth().padding(40.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(problem!!, color = palette.secondary)
+                    TextButton({ attempt++ }) { Text("Try again") }
+                }
+                else -> Text(e.preview, Modifier.padding(16.dp), palette.secondary, fontSize = 16.sp, lineHeight = 23.sp)
+            }
+        }
+    }
+    if (moving) FolderSheet(model.mailboxes, model.mailbox?.id, "Move to", { moving = false }) { box -> leaving { model.move(listOf(e), box) } }
+    if (deleting) ConfirmDelete(1, { deleting = false }) { leaving { model.destroy(listOf(e)) } }
+}
+
+@Composable
+fun BarButton(icon: ImageVector, label: String, tint: androidx.compose.ui.graphics.Color = palette.accent, onClick: () -> Unit) =
+    IconButton(onClick) { Icon(icon, label, tint = tint) }
+
+@Composable
+private fun ReplyButton(icon: ImageVector, label: String, enabled: Boolean, onClick: () -> Unit) = TextButton(onClick, enabled = enabled) {
+    Icon(icon, null, Modifier.size(20.dp))
+    Text(label, Modifier.padding(start = 6.dp), fontSize = 15.sp)
+}
+
+@Composable
+private fun MessageHeader(e: Email) {
+    var details by remember { mutableStateOf(false) }
+    val date = remember(e.receivedAt) {
+        DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM, FormatStyle.SHORT).format(Instant.ofEpochMilli(e.receivedAt).atZone(ZoneId.systemDefault()))
+    }
+    Text(e.displaySubject, Modifier.padding(horizontal = 16.dp, vertical = 8.dp), palette.text, fontSize = 23.sp, lineHeight = 29.sp, fontWeight = FontWeight.Bold)
+    Row(Modifier.fillMaxWidth().clickable(onClickLabel = "Show addresses") { details = !details }.padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+        Avatar(e.sender, 44.dp, e.brand)
+        Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+            Text(e.sender.display, color = palette.text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            // The real address is always visible, since a display name can claim to be anyone.
+            Text(e.sender.email, color = palette.secondary, fontSize = 13.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        Text(date, color = palette.secondary, fontSize = 13.sp)
+    }
+    if (details) SelectionContainer {
+        Column(Modifier.padding(start = 72.dp, end = 16.dp, bottom = 8.dp)) {
+            fun line(label: String, a: List<Address>) = if (a.isEmpty()) null else "$label: ${a.joinToString { it.formatted }}"
+            listOfNotNull(line("To", e.to), line("Cc", e.cc), line("Reply to", e.replyTo)).forEach { Text(it, color = palette.secondary, fontSize = 13.5.sp) }
+        }
+    }
+    HorizontalDivider(Modifier.padding(horizontal = 16.dp), 0.7.dp, palette.line)
+}
+
+@Composable
+private fun AttachmentRow(model: MailViewModel, a: Attachment) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var busy by remember { mutableStateOf(false) }
+    Row(
+        Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp).fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(palette.field)
+            .clickable(!busy, onClickLabel = "Open") {
+                scope.launch {
+                    busy = true
+                    try { model.repo.engine.value?.let { openAttachment(context, it.client, a) } }
+                    catch (e: IOException) { model.notices.trySend(app.mailfast.Notice(MailViewModel.explain(e))) }
+                    catch (_: ActivityNotFoundException) { model.notices.trySend(app.mailfast.Notice("No app on this phone can open this file.")) }
+                    finally { busy = false }
+                }
+            }.padding(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (busy) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp) else Icon(Icons.Outlined.AttachFile, null, Modifier.size(20.dp), palette.accent)
+        Text(a.name, Modifier.weight(1f).padding(horizontal = 10.dp), palette.text, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(Formatter.formatShortFileSize(context, a.size), color = palette.secondary, fontSize = 13.sp)
+    }
+}
+
+private suspend fun openAttachment(context: Context, client: JmapClient, a: Attachment) {
+    val file = withContext(Dispatchers.IO) {
+        // Both names come from the message, so only harmless characters get through.
+        val folder = context.cacheDir.resolve("attachments").resolve(a.blobId.replace(Regex("[^A-Za-z0-9_-]"), "_"))
+        val name = a.name.replace(Regex("[/\\\\\\p{Cntrl}:*?\"<>|]"), "_").trimStart('.').takeLast(120).ifEmpty { "attachment" }
+        folder.mkdirs()
+        folder.resolve(name).also { if (!it.exists()) { val data = client.download(a); it.writeBytes(data) } }
+    }
+    val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", file)
+    context.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, a.type).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+}
+
+private val remoteImage = Regex("(?i)(<img[^>]+src\\s*=\\s*[\"']?\\s*(https?:)?//|url\\(\\s*[\"']?\\s*(https?:)?//|background\\s*=\\s*[\"']?https?:)")
+private val remoteSource = Regex("(?i)(<img\\b[^>]*?\\s)src\\s*=(?=\\s*[\"']?\\s*(https?:)?//)")
+private fun hasRemoteImages(html: String) = remoteImage.containsMatchIn(html)
+
+private val webLink = Regex("https?://[^\\s<>\"]+[^\\s<>\"'.,;:!?)\\]]")
+
+@Composable
+private fun linked(text: String): AnnotatedString {
+    val style = TextLinkStyles(SpanStyle(color = palette.accent))
+    val context = LocalContext.current
+    return remember(text) {
+        buildAnnotatedString {
+            var at = 0
+            for (m in webLink.findAll(text)) {
+                append(text.substring(at, m.range.first))
+                withLink(LinkAnnotation.Url(m.value, style) { openLink(context, m.value.toUri()) }) { append(m.value) }
+                at = m.range.last + 1
+            }
+            append(text.substring(at))
+        }
+    }
+}
+
+private fun openLink(context: Context, uri: Uri) {
+    if (uri.scheme?.lowercase() !in setOf("http", "https", "mailto", "tel")) return
+    try { context.startActivity(Intent(if (uri.scheme == "tel") Intent.ACTION_DIAL else Intent.ACTION_VIEW, uri)) } catch (_: ActivityNotFoundException) { }
+}
+
+/** Shows a message's HTML with scripts off and, unless allowed, without contacting any outside server. */
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+private fun HtmlView(body: Body, images: Boolean, client: JmapClient) {
+    val page = remember(body, images) {
+        val from = if (images) "cid: data: https: http:" else "cid: data:"
+        // An image without a source takes no space, where a blocked one would show as broken.
+        val content = if (images) body.html else body.html?.replace(remoteSource, "$1data-src=")
+        """<!DOCTYPE html><html><head><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src $from">
+        <meta name="viewport" content="width=device-width"><meta name="referrer" content="no-referrer">
+        <style>body{margin:16px;font:16px/1.45 sans-serif;color:#000;background:#fff;overflow-wrap:break-word}img{max-width:100%;height:auto}</style></head><body>$content</body></html>"""
+    }
+    AndroidView(
+        factory = { context ->
+            WebView(context).apply {
+                layoutParams = android.view.ViewGroup.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.WRAP_CONTENT)
+                isVerticalScrollBarEnabled = false
+                settings.apply {
+                    javaScriptEnabled = false
+                    allowFileAccess = false
+                    allowContentAccess = false
+                    useWideViewPort = true
+                    loadWithOverviewMode = true
+                    builtInZoomControls = true
+                    displayZoomControls = false
+                }
+                webViewClient = object : WebViewClient() {
+                    override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                        if (request.hasGesture()) openLink(context, request.url)
+                        return true
+                    }
+
+                    // Runs on a WebView worker thread, so waiting for the download is fine.
+                    override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
+                        if (request.url.scheme != "cid") return null
+                        val cid = Uri.decode(request.url.schemeSpecificPart)
+                        val part = body.attachments.firstOrNull { it.cid == cid }
+                        val data = part?.let { runCatching { runBlocking { client.download(it) } }.getOrNull() } ?: ByteArray(0)
+                        return WebResourceResponse(part?.type ?: "image/png", null, ByteArrayInputStream(data))
+                    }
+                }
+            }
+        },
+        update = { view ->
+            if (view.tag != page) {
+                view.tag = page
+                view.settings.blockNetworkLoads = !images
+                view.loadDataWithBaseURL(null, page, "text/html", "utf-8", null)
+            }
+        },
+        onRelease = { it.destroy() },
+        modifier = Modifier.fillMaxWidth(),
+    )
+}
