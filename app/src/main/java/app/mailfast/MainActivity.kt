@@ -113,10 +113,10 @@ private fun Root(model: MailViewModel) {
     }
     val withPictures by model.repo.senderPictures.collectAsStateWithLifecycle()
     val pictures = remember(withPictures, engine) { if (withPictures) Pictures(model.repo.avatars, model.repo.server) else null }
-    val covered = model.openId != null || model.showSettings || model.draft != null
+    val covered = model.reading != null || model.showSettings || model.draft != null
     CompositionLocalProvider(LocalPictures provides pictures) { Box(Modifier.fillMaxSize().background(palette.background)) {
         Box(if (covered) Modifier.clearAndSetSemantics { } else Modifier) { HomeScreen(model) }
-        Overlay(model.openId) { id -> ReaderScreen(model, id) }
+        Overlay(model.reading) { ReaderScreen(model, it) }
         Overlay(model.pdf) { PdfScreen(model, it) }
         Overlay(if (model.showSettings) Unit else null) { SettingsScreen(model) }
         Overlay(model.draft, key = { Unit }, fromBottom = true) { ComposeScreen(model, it) }

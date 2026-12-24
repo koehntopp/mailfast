@@ -4,16 +4,24 @@ import android.annotation.SuppressLint
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
+import android.graphics.Rect
 import android.net.Uri
 import android.text.format.Formatter
+import android.view.MotionEvent
+import android.view.View
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -26,17 +34,23 @@ import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.dp
@@ -46,12 +60,14 @@ import androidx.core.content.FileProvider
 import androidx.core.net.toUri
 import app.mailfast.Attachments
 import app.mailfast.MailViewModel
+import app.mailfast.Reading
 import app.mailfast.core.Address
 import app.mailfast.core.Attachment
 import app.mailfast.core.Body
 import app.mailfast.core.Email
 import app.mailfast.core.JmapClient
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
@@ -62,28 +78,27 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 
+/** The open message. Swiping left or right turns to the next or previous one in the list. */
 @Composable
-fun ReaderScreen(model: MailViewModel, id: String) {
-    val store = model.repo.store
-    val version by model.repo.version.collectAsState()
-    val engine by model.repo.engine.collectAsState()
-    var email by remember { mutableStateOf(store.email(id)) }
-    LaunchedEffect(version) { withContext(Dispatchers.IO) { store.email(id) }?.let { email = it } }
-    var body by remember { mutableStateOf(store.body(id)) }
-    var problem by remember { mutableStateOf<String?>(null) }
-    var attempt by remember { mutableIntStateOf(0) }
-    LaunchedEffect(attempt) {
-        if (body?.truncated == false) return@LaunchedEffect
-        problem = null
-        try { body = model.repo.engine.value?.body(id) } catch (e: IOException) { problem = MailViewModel.explain(e) }
-    }
+fun ReaderScreen(model: MailViewModel, reading: Reading) {
+    val pager = rememberPagerState(reading.start) { reading.ids.size }
+    LaunchedEffect(pager.settledPage, reading.ids.size) { model.turnedTo(reading, pager.settledPage) }
+    // A message that was tapped keeps the focus, and with it its page in memory, until it is taken away.
+    val focus = LocalFocusManager.current
+    LaunchedEffect(pager.settledPage) { focus.clearFocus() }
+    // The neighbours are prepared once the opening movement is over, so they do not slow it down.
+    var ahead by remember { mutableIntStateOf(0) }
+    LaunchedEffect(Unit) { delay(400); ahead = 1 }
+    var panning by remember { mutableStateOf(false) }
+    val loaded = remember { mutableStateMapOf<String, Boolean>() }
+
+    val id = reading.ids[pager.currentPage]
+    val e = currentEmail(model, id)
     var menu by remember { mutableStateOf(false) }
     var labelling by remember { mutableStateOf(false) }
     var moving by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf(false) }
-    var images by remember { mutableStateOf(model.repo.remoteImages) }
     BackHandler { model.close() }
-    val e = email ?: return
 
     fun leaving(action: () -> Unit) { model.close(); action() }
     Scaffold(
@@ -92,6 +107,7 @@ fun ReaderScreen(model: MailViewModel, id: String) {
             Row(Modifier.background(palette.background).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)).fillMaxWidth().height(56.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 BarButton(Icons.AutoMirrored.Filled.ArrowBack, "Back") { model.close() }
                 Spacer(Modifier.weight(1f))
+                if (e == null) return@Row
                 BarButton(if (e.isStarred) Icons.Default.Star else Icons.Outlined.StarOutline, if (e.isStarred) "Remove star" else "Star", if (e.isStarred) palette.star else palette.accent) { model.mark(listOf(e), "\$flagged", !e.isStarred) }
                 BarButton(Icons.AutoMirrored.Outlined.Label, "Labels") { labelling = true }
                 BarButton(Icons.Outlined.Archive, "Archive") { leaving { model.archive(listOf(e)) } }
@@ -112,45 +128,101 @@ fun ReaderScreen(model: MailViewModel, id: String) {
             Column(Modifier.background(palette.background)) {
                 HorizontalDivider(thickness = 0.7.dp, color = palette.line)
                 Row(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.navigationBars).height(56.dp), Arrangement.SpaceEvenly, Alignment.CenterVertically) {
-                    val ready = body != null
-                    ReplyButton(Icons.AutoMirrored.Outlined.Reply, "Reply", ready) { model.reply(e, false) }
-                    ReplyButton(Icons.AutoMirrored.Outlined.ReplyAll, "Reply all", ready) { model.reply(e, true) }
-                    ReplyButton(Icons.AutoMirrored.Outlined.Forward, "Forward", ready) { model.forward(e) }
+                    val ready = e != null && loaded[id] == true
+                    ReplyButton(Icons.AutoMirrored.Outlined.Reply, "Reply", ready) { e?.let { model.reply(it, false) } }
+                    ReplyButton(Icons.AutoMirrored.Outlined.ReplyAll, "Reply all", ready) { e?.let { model.reply(it, true) } }
+                    ReplyButton(Icons.AutoMirrored.Outlined.Forward, "Forward", ready) { e?.let { model.forward(it) } }
                 }
             }
         },
     ) { padding ->
-        Column(Modifier.padding(padding).fillMaxSize().verticalScroll(rememberScrollState())) {
-            MessageHeader(e)
-            val b = body
-            when {
-                b != null -> {
-                    if (b.html != null) {
-                        if (!images && hasRemoteImages(b.html)) Row(
-                            Modifier.padding(horizontal = 16.dp, vertical = 6.dp).fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(palette.field).clickable { images = true }.padding(12.dp),
-                            Arrangement.SpaceBetween,
-                        ) {
-                            Text("Remote images are hidden", color = palette.secondary, fontSize = 14.sp)
-                            Text("Show", color = palette.accent, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                        }
-                        engine?.let { HtmlView(b, images, it.client) }
-                    } else SelectionContainer {
-                        Text(linked(b.text.trimEnd()), Modifier.padding(16.dp), palette.text, fontSize = 16.sp, lineHeight = 23.sp)
-                    }
-                    b.listed.forEach { a -> if (model.repo.attachments.previews(a)) PdfCard(model, a) { AttachmentRow(model, a) } else AttachmentRow(model, a) }
-                    if (b.listed.isNotEmpty()) Spacer(Modifier.height(16.dp))
+        HorizontalPager(
+            pager,
+            // A zoomed message holds the page while a finger is on it. Lifting the finger lets go.
+            Modifier.padding(padding).fillMaxSize().pointerInput(Unit) {
+                awaitEachGesture {
+                    awaitFirstDown(false, PointerEventPass.Initial)
+                    while (awaitPointerEvent(PointerEventPass.Final).changes.any { it.pressed }) { /* still down */ }
+                    panning = false
                 }
-                problem != null -> Column(Modifier.fillMaxWidth().padding(40.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(problem!!, color = palette.secondary)
-                    TextButton({ attempt++ }) { Text("Try again") }
-                }
-                else -> Text(e.preview, Modifier.padding(16.dp), palette.secondary, fontSize = 16.sp, lineHeight = 23.sp)
+            },
+            beyondViewportPageCount = ahead,
+            userScrollEnabled = !panning,
+            key = { reading.ids[it] },
+        ) { page ->
+            val seen by remember(page) { derivedStateOf { pager.layoutInfo.visiblePagesInfo.any { it.index == page && it.offset < pager.layoutInfo.pageSize && it.offset > -pager.layoutInfo.pageSize } } }
+            // Android crashes when it fades out a web view that lies outside the screen, so those are not drawn at all.
+            Box(Modifier.fillMaxSize().drawWithContent { if (seen) drawContent() }) {
+                MessagePage(model, reading.ids[page], seen, { panning = true }) { loaded[reading.ids[page]] = true }
             }
         }
     }
+    if (e == null) return
     if (labelling) LabelSheet(model.labels, e.mailboxIds, { labelling = false }) { label, on -> model.label(e, label, on) }
     if (moving) FolderSheet(model.mailboxes, model.mailbox?.id, "Move to", { moving = false }) { box -> leaving { model.move(listOf(e), box) } }
     if (deleting) ConfirmDelete(1, { deleting = false }) { leaving { model.destroy(listOf(e)) } }
+}
+
+@Composable
+private fun currentEmail(model: MailViewModel, id: String): Email? {
+    val store = model.repo.store
+    val version by model.repo.version.collectAsState()
+    var email by remember(id) { mutableStateOf(store.email(id)) }
+    LaunchedEffect(id, version) { withContext(Dispatchers.IO) { store.email(id) }?.let { email = it } }
+    return email
+}
+
+/** One message without the bars. [visible] is false while it only waits next to the one being read. */
+@Composable
+private fun MessagePage(model: MailViewModel, id: String, visible: Boolean, onPan: () -> Unit, onLoaded: () -> Unit) {
+    val store = model.repo.store
+    val engine by model.repo.engine.collectAsState()
+    var body by remember { mutableStateOf(store.body(id)) }
+    var problem by remember { mutableStateOf<String?>(null) }
+    var attempt by remember { mutableIntStateOf(0) }
+    LaunchedEffect(attempt) {
+        if (body?.truncated == false) return@LaunchedEffect
+        problem = null
+        try { body = model.repo.engine.value?.body(id) } catch (e: IOException) { problem = MailViewModel.explain(e) }
+    }
+    LaunchedEffect(body != null) { if (body != null) onLoaded() }
+    var images by rememberSaveable { mutableStateOf(model.repo.remoteImages) }
+    // Remote images tell the sender that a message was opened, so they wait until it really is on screen.
+    var shown by remember { mutableStateOf(visible) }
+    LaunchedEffect(visible) { if (visible) shown = true }
+    val e = currentEmail(model, id)
+    if (e == null) {
+        Text("This message is no longer here.", Modifier.fillMaxWidth().padding(40.dp), palette.secondary, textAlign = TextAlign.Center)
+        return
+    }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+        MessageHeader(e)
+        val b = body
+        when {
+            b != null -> {
+                if (b.html != null) {
+                    val remote = remember(b) { hasRemoteImages(b.html) }
+                    if (!images && remote) Row(
+                        Modifier.padding(horizontal = 16.dp, vertical = 6.dp).fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(palette.field).clickable { images = true }.padding(12.dp),
+                        Arrangement.SpaceBetween,
+                    ) {
+                        Text("Remote images are hidden", color = palette.secondary, fontSize = 14.sp)
+                        Text("Show", color = palette.accent, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                    if (shown || !images || !remote) engine?.let { HtmlView(b, images, it.client, onPan) }
+                } else SelectionContainer {
+                    Text(linked(b.text.trimEnd()), Modifier.padding(16.dp), palette.text, fontSize = 16.sp, lineHeight = 23.sp)
+                }
+                b.listed.forEach { a -> if (model.repo.attachments.previews(a)) PdfCard(model, a) { AttachmentRow(model, a) } else AttachmentRow(model, a) }
+                if (b.listed.isNotEmpty()) Spacer(Modifier.height(16.dp))
+            }
+            problem != null -> Column(Modifier.fillMaxWidth().padding(40.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(problem!!, color = palette.secondary)
+                TextButton({ attempt++ }) { Text("Try again") }
+            }
+            else -> Text(e.preview, Modifier.padding(16.dp), palette.secondary, fontSize = 16.sp, lineHeight = 23.sp)
+        }
+    }
 }
 
 @Composable
@@ -247,10 +319,21 @@ internal fun openLink(context: Context, uri: Uri) {
     try { context.startActivity(Intent(if (uri.scheme == "tel") Intent.ACTION_DIAL else Intent.ACTION_VIEW, uri)) } catch (_: ActivityNotFoundException) { }
 }
 
+/** A web view asks to be scrolled into view while it zooms. Up and down is fine, but sideways that would turn to another message. */
+private class Upright(context: Context, val web: WebView) : FrameLayout(context) {
+    init { addView(web, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)) }
+
+    override fun requestChildRectangleOnScreen(child: View, rectangle: Rect, immediate: Boolean): Boolean {
+        rectangle.left = child.scrollX
+        rectangle.right = child.scrollX + width
+        return super.requestChildRectangleOnScreen(child, rectangle, immediate)
+    }
+}
+
 /** Shows a message's HTML with scripts off and, unless allowed, without contacting any outside server. */
-@SuppressLint("SetJavaScriptEnabled")
+@SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
 @Composable
-private fun HtmlView(body: Body, images: Boolean, client: JmapClient) {
+private fun HtmlView(body: Body, images: Boolean, client: JmapClient, onPan: () -> Unit) {
     val page = remember(body, images) {
         val from = if (images) "cid: data: https: http:" else "cid: data:"
         // An image without a source takes no space, where a blocked one would show as broken.
@@ -261,8 +344,7 @@ private fun HtmlView(body: Body, images: Boolean, client: JmapClient) {
     }
     AndroidView(
         factory = { context ->
-            WebView(context).apply {
-                layoutParams = android.view.ViewGroup.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.WRAP_CONTENT)
+            Upright(context, WebView(context).apply {
                 isVerticalScrollBarEnabled = false
                 settings.apply {
                     javaScriptEnabled = false
@@ -272,6 +354,14 @@ private fun HtmlView(body: Body, images: Boolean, client: JmapClient) {
                     loadWithOverviewMode = true
                     builtInZoomControls = true
                     displayZoomControls = false
+                }
+                setOnTouchListener { view, event ->
+                    when (event.actionMasked) {
+                        // Zoomed in, a finger moves around in the message instead of turning to the next one.
+                        MotionEvent.ACTION_DOWN -> if (view.canScrollHorizontally(1) || view.canScrollHorizontally(-1)) onPan()
+                        MotionEvent.ACTION_POINTER_DOWN -> view.parent.requestDisallowInterceptTouchEvent(true)
+                    }
+                    false
                 }
                 webViewClient = object : WebViewClient() {
                     override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
@@ -288,16 +378,17 @@ private fun HtmlView(body: Body, images: Boolean, client: JmapClient) {
                         return WebResourceResponse(part?.type ?: "image/png", null, ByteArrayInputStream(data))
                     }
                 }
-            }
+            })
         },
-        update = { view ->
+        update = { frame ->
+            val view = frame.web
             if (view.tag != page) {
                 view.tag = page
                 view.settings.blockNetworkLoads = !images
                 view.loadDataWithBaseURL(null, page, "text/html", "utf-8", null)
             }
         },
-        onRelease = { it.destroy() },
+        onRelease = { it.web.destroy() },
         modifier = Modifier.fillMaxWidth(),
     )
 }

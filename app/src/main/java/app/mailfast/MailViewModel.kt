@@ -31,6 +31,28 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 
+/** An open message and those around it. The order stays as it was, so new mail never moves the page being read. */
+class Reading(ids: List<String>, val start: Int, val inSearch: Boolean) {
+    var ids by mutableStateOf(ids)
+        private set
+
+    /** Adds what [list] now holds below the last message. */
+    fun extend(list: List<String>) {
+        val at = list.indexOf(ids.last())
+        if (at < 0) return
+        val known = ids.toHashSet()
+        val more = list.drop(at + 1).filterNot { it in known }
+        if (more.isNotEmpty()) ids = ids + more
+    }
+
+    companion object {
+        fun of(id: String, list: List<String>, inSearch: Boolean): Reading {
+            val at = list.indexOf(id)
+            return if (at < 0) Reading(listOf(id), 0, inSearch) else Reading(list, at, inSearch)
+        }
+    }
+}
+
 class Notice(val text: String, val undo: (() -> Unit)? = null)
 
 class MailViewModel(app: Application) : AndroidViewModel(app) {
@@ -63,7 +85,7 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
         private set
     private var searchJob: Job? = null
 
-    var openId by mutableStateOf<String?>(null)
+    var reading by mutableStateOf<Reading?>(null)
         private set
     var showSettings by mutableStateOf(false)
     var draft by mutableStateOf(store.draft)
@@ -104,6 +126,7 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
         mailbox = current
         show(list)
         if (query.isNotEmpty()) results = found
+        reading?.let { r -> r.extend((if (r.inSearch) results else emails).map { it.id }) }
         if (selected.value == null) selected.value = current?.id
     }
 
@@ -155,14 +178,26 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
     // Messages
 
     fun open(id: String) {
-        openId = id
+        val inSearch = query.isNotEmpty()
+        reading = Reading.of(id, (if (inSearch) results else emails).map { it.id }, inSearch)
+        read(id)
+    }
+
+    /** The person turned to another message. */
+    fun turnedTo(r: Reading, page: Int) {
+        if (reading !== r) return // already closing
+        read(r.ids[page])
+        if (page >= r.ids.size - 5 && !r.inSearch) loadMore()
+    }
+
+    private fun read(id: String) {
         store.email(id)?.takeIf { it.isUnread }?.let { mark(listOf(it), "\$seen", true) }
     }
 
     /** The attached PDF on screen. */
     var pdf by mutableStateOf<Attachment?>(null)
 
-    fun close() { openId = null; pdf = null }
+    fun close() { reading = null; pdf = null }
 
     fun openFromOutside(id: String) {
         showSettings = false
@@ -340,7 +375,7 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
     fun finishSignIn(answer: Uri) = signInStep { repo.finishSignIn(answer); identities = store.identities }
 
     fun signedOut() {
-        openId = null; pdf = null; showSettings = false; uploads.cancel(); uploads = Job(); waiting = null; draft = null; query = ""; results = emptyList(); emails = emptyList(); mailbox = null
+        reading = null; pdf = null; showSettings = false; uploads.cancel(); uploads = Job(); waiting = null; draft = null; query = ""; results = emptyList(); emails = emptyList(); mailbox = null
         identities = emptyList(); favourites = 0; selected.value = null
     }
 

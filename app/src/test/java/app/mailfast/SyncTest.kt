@@ -517,6 +517,18 @@ class SyncTest {
         assertEquals(big, store.body("big"))
     }
 
+    @Test fun swipingFollowsTheListAsItWasOpened() {
+        val r = Reading.of("b", listOf("a", "b", "c"), false)
+        assertEquals(1, r.start)
+        r.extend(listOf("new", "a", "c", "d", "b", "e")) // new mail and one that moved do not disturb the order
+        assertEquals(listOf("a", "b", "c", "d", "e"), r.ids)
+        r.extend(listOf("x", "y")) // the last one left the folder
+        assertEquals(5, r.ids.size)
+        val alone = Reading.of("z", listOf("a"), false)
+        assertEquals(listOf("z"), alone.ids)
+        assertEquals(0, alone.start)
+    }
+
     @Test fun addresses() {
         assertEquals(listOf(Address("Doe, Jane", "j@x.org"), Address(null, "b@y.org")), Address.parse("\"Doe, Jane\" <j@x.org>, b@y.org,"))
         assertNull(Address.parse("nonsense"))

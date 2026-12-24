@@ -29,6 +29,8 @@ connection cannot hold up the list.
 changed since last time and fetches only that. If the connection breaks, `SyncWorker` checks every 15 minutes and starts it again.
 The 50 newest inbox messages are stored whole, so you can read them in a tunnel.
 
+In an open message, swipe left for the next one in the list and right for the previous one.
+
 When you archive or star a message, the phone changes its own copy at once and puts the change in a queue. The change stays in
 the queue until Fastmail answers.
 
@@ -105,7 +107,7 @@ on a local disk:
 
     ./gradlew :app:testDebugUnitTest
 
-The 30 tests run the real sync code against `tools/mock_jmap.py`, a small mail server that needs `python3`. The same server lets
+The 31 tests run the real sync code against `tools/mock_jmap.py`, a small mail server that needs `python3`. The same server lets
 you try the app without an account:
 
 1. Run `python3 tools/mock_jmap.py`.
