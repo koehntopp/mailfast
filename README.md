@@ -21,6 +21,9 @@ The people and messages in these pictures are made up.
 Download the APK from the [latest release](https://github.com/koehntopp/mailfast/releases/latest) and open it on the phone. Android will ask whether your
 browser may install apps. MailFast is not in the Play Store and does not update itself, so look there for new versions.
 
+To be told about new versions, use [Obtainium](https://github.com/ImranR98/Obtainium), an app that installs other apps from the place where they are published. Tap "Add App" in it and
+enter `https://github.com/koehntopp/mailfast`. It can also take over a copy of MailFast that is already on the phone.
+
 ## Gestures and other things you cannot see
 
 Most of the screen explains itself. These things do not.
