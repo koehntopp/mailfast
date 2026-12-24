@@ -1,0 +1,6 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
+    <!-- A house in the colours of the app's icon. -->
+    <path android:fillColor="#FFC107" android:pathData="M12,4 L19,10 V19.6 A1.9,1.9 0 0 1 17.1,21.5 H6.9 A1.9,1.9 0 0 1 5,19.6 V10 Z" />
+    <path android:fillColor="#00539A" android:pathData="M9.8,21.5 V16 A1.2,1.2 0 0 1 11,14.8 H13 A1.2,1.2 0 0 1 14.2,16 V21.5 Z" />
+    <path android:strokeColor="#0A78CC" android:strokeWidth="2.9" android:strokeLineCap="round" android:strokeLineJoin="round" android:pathData="M3.4,11.2 L12,3.9 L20.6,11.2" />
+</vector>

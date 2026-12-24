@@ -9,7 +9,7 @@ The first version copied the iPhone picture, with a bottom menu for folders, set
 
 ## Decision
 
-The top bar holds Edit, the folder dropdown and a settings button. There is no bottom menu and no filter. A bottom bar appears only while messages are being selected.
+The top bar holds a home button, the folder dropdown and a settings button. The home button is a house in the colours of the app's icon. It leads to the top of the inbox, also from another folder or a search. There is no bottom menu and no filter. Holding a message starts a selection, with square boxes for the rest; a bottom bar then appears until nothing is selected.
 
 The three lines of a row sit close together. "Favourites" means starred messages. They stand in their own group above the rest, with a setting that is on by default. Up to 100 per
 folder are fetched, whatever their age, because a list of only recent stars would look complete and not be. Spam and Trash have no such group.

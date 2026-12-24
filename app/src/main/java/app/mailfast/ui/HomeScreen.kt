@@ -3,6 +3,7 @@ package app.mailfast.ui
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.Lifecycle
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.material.icons.automirrored.filled.Label
 import androidx.compose.ui.geometry.Size
@@ -60,6 +61,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.mailfast.MailViewModel
+import app.mailfast.R
 import app.mailfast.core.Email
 import app.mailfast.core.Mailbox
 import kotlinx.coroutines.launch
@@ -72,8 +74,8 @@ import kotlin.math.abs
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun HomeScreen(model: MailViewModel) {
-    var editing by remember { mutableStateOf(false) }
     var chosen by remember { mutableStateOf(emptySet<String>()) }
+    val editing = chosen.isNotEmpty()
     var folders by remember { mutableStateOf(false) }
     var movePicker by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf<List<Email>?>(null) }
@@ -88,7 +90,18 @@ fun HomeScreen(model: MailViewModel) {
     val inTrash = model.mailbox?.role == "trash" && !inSearch
     val outgoing = !inSearch && (model.mailbox?.role == "sent" || model.mailbox?.role == "drafts")
 
-    fun stopEditing() { editing = false; chosen = emptySet() }
+    fun stopEditing() { chosen = emptySet() }
+    /** To the top of the inbox, from wherever this is. */
+    fun home() {
+        focus.clearFocus()
+        val inbox = model.box("inbox")
+        if (inbox != null && inbox.id != model.mailbox?.id) { model.select(inbox); return } // a new folder starts at its top
+        if (inSearch) { model.setSearch(""); return }
+        scope.launch {
+            if (list.firstVisibleItemIndex > 12) list.scrollToItem(12) // a long way back would take too long to watch
+            list.animateScrollToItem(0)
+        }
+    }
     fun delete(mail: List<Email>) { if (inTrash) confirmDelete = mail else model.trash(mail) }
 
     // With the keyboard open, "back" only closes it, so the results can be read.
@@ -115,7 +128,7 @@ fun HomeScreen(model: MailViewModel) {
                     if (editing) chosen = if (e.id in chosen) chosen - e.id else chosen + e.id
                     else { focus.clearFocus(); model.open(e.id) }
                 },
-                onLongClick = { editing = true; chosen = chosen + e.id })
+                onLongClick = { chosen = chosen + e.id })
         }
     }
 
@@ -123,7 +136,7 @@ fun HomeScreen(model: MailViewModel) {
         containerColor = palette.background,
         topBar = {
             Column(Modifier.background(palette.background).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))) {
-                Header(model, editing, chosen.size, { if (editing) stopEditing() else editing = true }, { folders = true })
+                Header(model, chosen.size, ::home, ::stopEditing) { folders = true }
                 SearchField(model.query, model::setSearch, model.searching)
                 if (rejected) Text(
                     "Your Fastmail sign-in has ended. Tap to sign in again.", color = palette.red, fontSize = 14.sp,
@@ -181,17 +194,20 @@ fun ConfirmDelete(count: Int, dismiss: () -> Unit, delete: () -> Unit) = AlertDi
 )
 
 @Composable
-private fun Header(model: MailViewModel, editing: Boolean, count: Int, onEdit: () -> Unit, onTitle: () -> Unit) {
+private fun Header(model: MailViewModel, count: Int, onHome: () -> Unit, onDone: () -> Unit, onTitle: () -> Unit) {
+    val editing = count > 0
     Box(Modifier.fillMaxWidth().height(56.dp)) {
-        TextButton(onEdit, Modifier.align(Alignment.CenterStart).padding(start = 4.dp)) {
-            Text(if (editing) "Done" else "Edit", color = palette.accent, fontSize = 17.sp, fontWeight = FontWeight.Normal)
+        if (editing) TextButton(onDone, Modifier.align(Alignment.CenterStart).padding(start = 4.dp)) {
+            Text("Done", color = palette.accent, fontSize = 17.sp, fontWeight = FontWeight.Normal)
+        } else IconButton(onHome, Modifier.align(Alignment.CenterStart).padding(start = 8.dp)) {
+            Icon(painterResource(R.drawable.ic_home), "Top of the inbox", Modifier.size(26.dp), Color.Unspecified)
         }
         Row(
             Modifier.align(Alignment.Center).clip(RoundedCornerShape(12.dp)).clickable(enabled = !editing, onClickLabel = "Choose folder", onClick = onTitle)
                 .padding(horizontal = 12.dp, vertical = 8.dp).widthIn(max = 220.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(if (editing) (if (count == 0) "Select" else "$count selected") else model.mailbox?.name ?: "Inbox", Modifier.weight(1f, false).semantics { heading() },
+            Text(if (editing) "$count selected" else model.mailbox?.name ?: "Inbox", Modifier.weight(1f, false).semantics { heading() },
                 color = palette.text, fontSize = 21.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (!editing) Icon(Icons.Default.KeyboardArrowDown, null, Modifier.padding(start = 4.dp).size(22.dp), palette.accent)
         }
@@ -246,12 +262,12 @@ private fun EmailRow(e: Email, labels: List<Mailbox>, outgoing: Boolean, editing
     val weight = if (e.isUnread) FontWeight.SemiBold else FontWeight.Normal
     Row(
         Modifier.fillMaxWidth().background(p.background).padding(horizontal = 8.dp).clip(RoundedCornerShape(12.dp)).background(if (chosen) p.field else p.background)
-            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+            .combinedClickable(onLongClickLabel = "Select", onLongClick = onLongClick, onClick = onClick)
             .semantics { if (editing) selected = chosen; if (e.isUnread) stateDescription = "Unread" }
             .padding(horizontal = 8.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (editing) Icon(if (chosen) Icons.Default.CheckCircle else Icons.Outlined.Circle, null, Modifier.padding(end = 12.dp).size(24.dp), if (chosen) p.accent else p.faint)
+        if (editing) Icon(if (chosen) Icons.Default.CheckBox else Icons.Default.CheckBoxOutlineBlank, null, Modifier.padding(end = 12.dp).size(24.dp), if (chosen) p.accent else p.faint)
         Column(Modifier.weight(1f).drawBehind { drawRoundRect(bar, size = Size(3.5.dp.toPx(), size.height), cornerRadius = CornerRadius(1.75.dp.toPx())) }.padding(start = 13.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Avatar(person, 24.dp, brand = if (outgoing) null else e.brand, site = if (outgoing) null else e.site)
