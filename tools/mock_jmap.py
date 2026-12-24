@@ -9,7 +9,7 @@ POST /ctl/deliver {"name","email","subject","text"} adds a message ("svg" gives 
 "files" [{"name","type","data" in base64}] attaches files, "html" is the HTML version, "thread" joins a conversation, "ago" is its age in
 minutes, "unsubscribe" [addresses] and "oneClick" say how to leave the list), POST /ctl/patch {"id","keywords"|"mailboxIds"}
 changes one as if from another device, POST /ctl/contact {card} adds a contact,
-POST /ctl/forget drops the change history, POST /ctl/expire ends all access tokens, POST /ctl/revoke
+POST /ctl/plain makes it refuse to search by conversation, POST /ctl/forget drops the change history, POST /ctl/expire ends all access tokens, POST /ctl/revoke
 ends all sign-ins, GET /ctl/log lists the method calls.
 """
 import base64, hashlib, json, queue, secrets, socketserver, struct, sys, threading, time, zlib
@@ -20,6 +20,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 8099
 LOCK = threading.RLock()
 EMAILS, BODIES, BLOBS, HISTORY, LISTENERS, LOG = {}, {}, {}, [], set(), []
+PLAIN = []
 state, oldest, counter = 0, 0, 0
 CLIENTS, CODES, REFRESH, SPENT, ACCESS = {}, {}, {}, set(), set()
 MAIL = "urn:ietf:params:oauth:scope:mail"
@@ -110,6 +111,7 @@ def matches(e, f):
     if "before" in f and not e["receivedAt"] < f["before"]: return False
     if "notKeyword" in f and f["notKeyword"] in e["keywords"]: return False
     if "hasKeyword" in f and f["hasKeyword"] not in e["keywords"]: return False
+    if "someInThreadHaveKeyword" in f and not any(m["threadId"] == e["threadId"] and f["someInThreadHaveKeyword"] in m["keywords"] for m in EMAILS.values()): return False
     if "hasAttachment" in f and e["hasAttachment"] != f["hasAttachment"]: return False
     if "text" in f and f["text"].lower() not in json.dumps([e, BODIES[e["id"]][1]], ensure_ascii=False).lower(): return False
     return True
@@ -135,7 +137,10 @@ def run(name, a, made):
         unread = lambda b: sum(b in e["mailboxIds"] and "$seen" not in e["keywords"] for e in EMAILS.values())
         return {"state": str(state), "list": [{"id": i, "name": n, "role": r, "parentId": None, "sortOrder": o, "unreadEmails": unread(i)} for i, n, r, o in BOXES]}
     if name == "Email/query":
+        if PLAIN and "someInThreadHaveKeyword" in a["filter"]: raise KeyError("unsupportedFilter")
         hits = sorted((e for e in EMAILS.values() if matches(e, a.get("filter") or {})), key=lambda e: e["receivedAt"], reverse=True)
+        if a.get("collapseThreads"): hits = list({e["threadId"]: e for e in reversed(hits)}.values())[::-1]
+        hits.sort(key=lambda e: e["receivedAt"], reverse=True)
         return {"ids": [e["id"] for e in hits[:a.get("limit", 500)]], "queryState": str(state)}
     if name == "Email/get":
         out = []
@@ -312,6 +317,7 @@ class Handler(BaseHTTPRequestHandler):
                     EMAILS[id]["header:BIMI-Indicator:asRaw"] = " " + "\r\n    ".join(code[i:i + 70] for i in range(0, len(code), 70)) if code else None
                     return self.reply({"id": id})
                 if self.path == "/ctl/patch": patch(EMAILS[a["id"]], {k: v for k, v in a.items() if k != "id"}); record("updated", a["id"])
+                if self.path == "/ctl/plain": PLAIN.append(True)
                 if self.path == "/ctl/contact": CARDS.append(a)
                 if self.path == "/ctl/forget": record("updated", next(iter(EMAILS))); oldest = state
                 if self.path in ("/ctl/expire", "/ctl/revoke"): ACCESS.clear()

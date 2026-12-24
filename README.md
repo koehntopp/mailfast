@@ -143,7 +143,7 @@ on a local disk:
 
     ./gradlew :app:testDebugUnitTest
 
-The 38 tests run the real sync code against `tools/mock_jmap.py`, a small mail server that needs `python3`. The same server lets
+The 40 tests run the real sync code against `tools/mock_jmap.py`, a small mail server that needs `python3`. The same server lets
 you try the app without an account:
 
 1. Run `python3 tools/mock_jmap.py`.

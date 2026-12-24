@@ -610,6 +610,31 @@ class SyncTest {
         assertTrue(favourite() && starred())
     }
 
+    @Test fun oldConversationsAreFavouritesWhereverTheirStarIs() = runBlocking {
+        val old = 200_000 // minutes: far below the loaded part of the inbox
+        say("Trip", "S", "ago" to old + 2, "keywords" to JSONArray(listOf("\$seen")))
+        say("Re: Trip", "S", "ago" to old + 1, "box" to "se", "keywords" to JSONArray(listOf("\$seen", "\$flagged")))
+        say("Later", "L", "ago" to old + 4, "keywords" to JSONArray(listOf("\$seen")))
+        val reply = say("Re: Later", "L", "ago" to old + 3, "box" to "se", "keywords" to JSONArray(listOf("\$seen")))
+        engine.sync()
+        fun favourites() = store.conversations("in", starred = true).map { it.id }
+        assertTrue("a star that was there before", "S" in favourites())
+        assertFalse("L" in favourites())
+        patch(reply, "keywords", "\$seen", "\$flagged")
+        engine.sync()
+        assertTrue("a star set later, on a message this phone had never seen", "L" in favourites())
+        patch(reply, "keywords", "\$seen")
+        engine.sync()
+        assertFalse("and taken away again", "L" in favourites())
+    }
+
+    @Test fun aServerThatCannotSearchByConversationStillDeliversMail() = runBlocking {
+        http("/ctl/plain", JSONObject())
+        engine.sync()
+        assertEquals(50, inbox().size)
+        assertEquals(2, store.conversations("in", starred = true).size)
+    }
+
     @Test fun conversationsCanBeSwitchedOff() = runBlocking {
         say("Plans", "T", "ago" to 200_000)
         say("Re: Plans", "T")

@@ -127,8 +127,10 @@ class Store(context: Context, name: String? = "mail.db") : SQLiteOpenHelper(cont
     fun isWhole(thread: String) = query("SELECT 1 FROM whole WHERE id=?", thread) { true }.isNotEmpty()
     fun setWhole(thread: String) = exec("INSERT OR IGNORE INTO whole VALUES(?)", thread)
 
-    fun hasStarred(mailbox: String) = get("starred:$mailbox") != null
-    fun setHasStarred(mailbox: String) = set("starred:$mailbox", "1")
+    /** Whether a folder's starred mail was fetched. With [threads], also the conversations with a star on a message in another folder. */
+    fun hasStarred(mailbox: String, threads: Boolean) = get(starredKey(mailbox, threads)) != null
+    fun setHasStarred(mailbox: String, threads: Boolean) = set(starredKey(mailbox, threads), "1")
+    private fun starredKey(mailbox: String, threads: Boolean) = if (threads) "starred:threads:$mailbox" else "starred:$mailbox"
 
     /** Every company logo in use, each with the newest message that carries it. */
     fun brands(): Map<String, String> = query("SELECT json FROM email WHERE json LIKE '%\"brand\":\"%' ORDER BY received") {

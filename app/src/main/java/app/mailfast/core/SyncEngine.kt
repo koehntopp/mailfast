@@ -83,11 +83,14 @@ class SyncEngine(val store: Store, val client: JmapClient, private val onChange:
             val inbox = boxes.firstOrNull { it.role == "inbox" }?.id
             val created = emails(r["new"])
             val patches = r["upd"].objects("list")
-            // Mail we never cached can still be moved into a folder we show.
+            // Mail we never cached can still be moved into a folder we show, or get a star that makes its conversation a favourite.
+            fun starred(p: JSONObject) = conversations() && p.optJSONObject("keywords")?.optBoolean("\$flagged") == true
             val unknown = patches.filter { p ->
-                store.email(p.getString("id")) == null && Email.mailboxesOf(p).any(store::wasOpened)
+                store.email(p.getString("id")) == null && (Email.mailboxesOf(p).any(store::wasOpened) || starred(p))
             }.map { it.getString("id") }
             val fetched = if (unknown.isEmpty()) emptyList() else get(unknown)
+            // Before the new state is stored: if this fails, the next sync starts here again.
+            loadThreads(fetched.filter { it.isStarred }.map { it.threadId })
             store.transaction {
                 for (e in created) {
                     if (store.email(e.id) == null && e.isUnread && inbox in e.mailboxIds) arrived += e
@@ -132,10 +135,10 @@ class SyncEngine(val store: Store, val client: JmapClient, private val onChange:
 
     private suspend fun get(ids: List<String>) = emails(client.call(emailGet(JSONObject().put("ids", JSONArray(ids)), "g"))["g"])
 
-    private suspend fun query(filter: JSONObject, limit: Int): List<Email> {
+    private suspend fun query(filter: JSONObject, limit: Int, collapse: Boolean = false): List<Email> {
         val sort = JSONArray(listOf(JSONObject().put("property", "receivedAt").put("isAscending", false)))
         val r = client.call(
-            MethodCall("Email/query", JSONObject().put("filter", filter).put("limit", limit).put("sort", sort), "q"),
+            MethodCall("Email/query", JSONObject().put("filter", filter).put("limit", limit).put("sort", sort).put("collapseThreads", collapse), "q"),
             emailGet(JSONObject().put("#ids", ref("q", "Email/query", "/ids")), "g"),
         )
         val byId = emails(r["g"]).associateBy { it.id }
@@ -186,11 +189,23 @@ class SyncEngine(val store: Store, val client: JmapClient, private val onChange:
 
     suspend fun openThread(id: String) = lock.withLock { loadThreads(listOf(id)) }
 
-    /** Fetches a folder's starred mail once, however old. From then on the normal sync keeps it current. */
+    /**
+     * Fetches a folder's starred mail once, however old. From then on the normal sync keeps it current. For conversations the star
+     * may be on a message in another folder, such as a reply in Sent.
+     */
     private suspend fun loadStarred(id: String) {
-        if (store.hasStarred(id)) return
-        val page = query(JSONObject().put("inMailbox", id).put("hasKeyword", "\$flagged"), 100)
-        store.transaction { page.forEach(store::merge); store.setHasStarred(id) }
+        val threads = conversations()
+        if (store.hasStarred(id, threads)) return
+        suspend fun messages() = query(JSONObject().put("inMailbox", id).put("hasKeyword", "\$flagged"), 100)
+        val page = if (!threads) messages() else try {
+            query(JSONObject().put("inMailbox", id).put("someInThreadHaveKeyword", "\$flagged"), 100, collapse = true)
+        } catch (e: MethodError) {
+            if (e.type in TEMPORARY) throw e
+            messages() // a server that cannot answer this must not hold up the mail
+        }
+        store.transaction { page.forEach(store::merge) }
+        loadThreads(page.map { it.threadId })
+        store.setHasStarred(id, threads)
         onChange()
     }
 
