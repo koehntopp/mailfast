@@ -1,9 +1,11 @@
 package app.mailfast.background
 
+import android.app.NotificationManager
 import android.app.Service
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
@@ -41,15 +43,33 @@ class PushService : Service() {
         super.onCreate()
         val repo = (application as App).repo
         // On the main thread, like onDestroy, so the notice cannot come back after the service has ended.
-        scope.launch { repo.unreadOnIcon.drop(1).collect { if (repo.serviceRunning.value) Notifications.updateService(this@PushService, it) } }
+        scope.launch { repo.unreadOnIcon.drop(1).collect { refresh() } }
+        ContextCompat.registerReceiver(this, hidden, IntentFilter(NotificationManager.ACTION_NOTIFICATION_CHANNEL_BLOCK_STATE_CHANGED), ContextCompat.RECEIVER_NOT_EXPORTED)
+    }
+
+    /** Someone hid the notice, or brought it back. */
+    private val hidden = object : BroadcastReceiver() {
+        override fun onReceive(c: Context, intent: Intent) = refresh()
+    }
+
+    private fun refresh() {
+        val repo = (application as App).repo
+        if (repo.serviceRunning.value) Notifications.update(this, repo.unreadOnIcon.value, holding, ::enterForeground)
+    }
+
+    /** The id of the notice this service holds on to. */
+    private var holding = 0
+
+    /** Always with the plain notice: Android ignores that someone hid it until it has been shown once. */
+    private fun enterForeground(id: Int): Boolean {
+        val type = if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0
+        return try { ServiceCompat.startForeground(this, id, Notifications.service(this, 0), type); holding = id; true }
+        catch (e: IllegalStateException) { Log.i("MailFast", "Foreground refused", e); false }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val repo = (application as App).repo
-        val type = if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0
-        try {
-            ServiceCompat.startForeground(this, Notifications.SERVICE_ID, Notifications.service(this, repo.unreadOnIcon.value), type)
-        } catch (e: IllegalStateException) { // the system does not allow a start right now
+        if (!enterForeground(if (Notifications.connectionShown(this)) Notifications.SERVICE_ID else Notifications.HIDDEN_ID)) { // the system does not allow a start right now
             stopSelf()
             return START_NOT_STICKY
         }
@@ -58,11 +78,14 @@ class PushService : Service() {
             return START_NOT_STICKY
         }
         repo.serviceRunning.value = true
+        refresh()
         return START_STICKY
     }
 
     override fun onDestroy() {
         scope.cancel()
+        unregisterReceiver(hidden)
+        Notifications.clearUnread(this)
         (application as App).repo.serviceRunning.value = false
         super.onDestroy()
     }

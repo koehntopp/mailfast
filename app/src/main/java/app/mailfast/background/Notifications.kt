@@ -7,6 +7,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.provider.Settings
 import androidx.core.app.NotificationCompat
 import app.mailfast.MainActivity
 import app.mailfast.R
@@ -20,6 +21,8 @@ object Notifications {
     private const val MAIL_ID = 1
     private const val SUMMARY_ID = 2
     const val SERVICE_ID = 3
+    private const val UNREAD_ID = 4
+    const val HIDDEN_ID = 5
 
     private fun manager(c: Context) = c.getSystemService(NotificationManager::class.java)
 
@@ -37,6 +40,14 @@ object Notifications {
             },
         ))
     }
+
+    /** Whether the notice of the background connection can be seen. Android lets only the person hide it, never the app. */
+    fun connectionShown(c: Context) = manager(c).areNotificationsEnabled() &&
+        manager(c).getNotificationChannel(CONNECTION)?.importance != NotificationManager.IMPORTANCE_NONE
+
+    /** Android's own page with the switch that hides the notice. */
+    fun connectionSettings(c: Context) = Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
+        .putExtra(Settings.EXTRA_APP_PACKAGE, c.packageName).putExtra(Settings.EXTRA_CHANNEL_ID, CONNECTION)
 
     private fun open(c: Context, id: String?) = PendingIntent.getActivity(
         c, 0,
@@ -79,7 +90,20 @@ object Notifications {
         if (shown.size == stale.size) manager(c).cancel(SUMMARY_ID)
     }
 
-    fun updateService(c: Context, unread: Int) = manager(c).notify(SERVICE_ID, service(c, unread))
+    /**
+     * Shows the unread mail in the service's own notice, or in one beside it when the person hid that. Android ignores an update that
+     * moves a visible notice to a hidden channel, so the service then holds on to a different id, and [hold] makes it change over.
+     */
+    fun update(c: Context, unread: Int, holding: Int, hold: (Int) -> Unit) {
+        val m = manager(c)
+        val shown = connectionShown(c)
+        val id = if (shown) SERVICE_ID else HIDDEN_ID
+        if (holding != id) hold(id)
+        if (shown) m.notify(SERVICE_ID, service(c, unread))
+        if (!shown && unread > 0) m.notify(UNREAD_ID, service(c, unread)) else m.cancel(UNREAD_ID)
+    }
+
+    fun clearUnread(c: Context) = manager(c).cancel(UNREAD_ID)
 
     fun clearAll(c: Context) = manager(c).cancelAll()
 

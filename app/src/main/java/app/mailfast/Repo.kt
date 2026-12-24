@@ -121,6 +121,9 @@ class Repo(private val context: Context) {
     var batteryAsked: Boolean
         get() = prefs.getBoolean("batteryAsked", false)
         set(v) = prefs.edit { putBoolean("batteryAsked", v) }
+    var noticeAsked: Boolean
+        get() = prefs.getBoolean("noticeAsked", false)
+        set(v) = prefs.edit { putBoolean("noticeAsked", v) }
 
     val username: String get() = store.get("session")?.let { JSONObject(it).optString("username") }.orEmpty()
     val lastSync: Long? get() = store.get("lastSync")?.toLong()

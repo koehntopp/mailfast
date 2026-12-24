@@ -393,6 +393,24 @@ class SyncTest {
         assertEquals("1 unread message", Notifications.service(context, 1).extras.getString("android.title"))
     }
 
+    @Test fun theAppKnowsWhetherItsNoticeIsHidden() {
+        val context = ApplicationProvider.getApplicationContext<Application>()
+        Notifications.createChannels(context)
+        assertTrue(Notifications.connectionShown(context))
+        val id = Notifications.service(context, 0).channelId
+        assertEquals(id, Notifications.connectionSettings(context).getStringExtra(android.provider.Settings.EXTRA_CHANNEL_ID))
+        val manager = context.getSystemService(android.app.NotificationManager::class.java)
+        fun shown() = manager.activeNotifications.map { it.id to it.notification.channelId }
+        Notifications.update(context, 3, Notifications.SERVICE_ID) { fail() }
+        assertEquals(listOf(Notifications.SERVICE_ID to "unread"), shown())
+        manager.getNotificationChannel(id).importance = android.app.NotificationManager.IMPORTANCE_NONE
+        assertFalse(Notifications.connectionShown(context))
+        Notifications.update(context, 3, Notifications.SERVICE_ID) { assertEquals(Notifications.HIDDEN_ID, it); manager.cancel(Notifications.SERVICE_ID) }
+        assertEquals("the unread notice now stands alone", listOf("unread"), shown().map { it.second })
+        Notifications.update(context, 0, Notifications.HIDDEN_ID) { fail() }
+        assertTrue(shown().isEmpty())
+    }
+
     @Test fun contactsAreFetchedOnceAndFound() = runBlocking {
         engine.sync()
         assertTrue(engine.syncContacts())

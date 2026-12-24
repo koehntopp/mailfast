@@ -38,6 +38,7 @@ import app.mailfast.BuildConfig
 import app.mailfast.MailViewModel
 import app.mailfast.Notice
 import app.mailfast.R
+import app.mailfast.background.Notifications
 import app.mailfast.batteryRequest
 import kotlinx.coroutines.launch
 
@@ -52,12 +53,14 @@ fun SettingsScreen(model: MailViewModel) {
     val pictures by repo.senderPictures.collectAsState()
     val dot by repo.unreadDot.collectAsState()
     var free by remember { mutableStateOf(true) }
+    var notice by remember { mutableStateOf(Notifications.connectionShown(context)) }
     var leaving by remember { mutableStateOf(false) }
     val version by repo.version.collectAsState()
     val connected by repo.connected.collectAsState()
     val last = remember(version) { repo.lastSync }
     LifecycleResumeEffect(Unit) {
         free = context.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(context.packageName)
+        notice = Notifications.connectionShown(context)
         onPauseOrDispose { }
     }
     BackHandler { model.showSettings = false }
@@ -84,7 +87,10 @@ fun SettingsScreen(model: MailViewModel) {
         Toggle("Instant delivery", "Keeps a connection to Fastmail open, so mail arrives within seconds. When off, MailFast checks about every 15 minutes.", instant) { instant = it; repo.instantDelivery = it }
         Item("Background use", if (free) "Allowed" else "Restricted by Android. Tap to allow, or mail may arrive late.", !free) { context.startActivity(batteryRequest(context.packageName)) }
         Toggle("Unread dot on the icon", "Shows while the inbox has unread mail. Needs instant delivery.", dot) { repo.setUnreadDot(it) }
-        Item("Notifications", "Sounds, and hiding the connection notice", true) {
+        if (instant) Item("Connection notice", if (notice) "Shown while MailFast listens for new mail. Tap to hide it in Android's settings." else "Hidden. New mail still arrives.", true) {
+            context.startActivity(Notifications.connectionSettings(context))
+        }
+        Item("Notifications", "Sounds, and what Android shows", true) {
             context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
         }
         Section("Reading")

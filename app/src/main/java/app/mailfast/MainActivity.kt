@@ -41,6 +41,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.mailfast.background.Notifications
 import app.mailfast.background.PushService
 import app.mailfast.core.Draft
 import app.mailfast.core.OAuth
@@ -131,19 +132,25 @@ private fun Root(model: MailViewModel) {
     } }
 }
 
-/** Asks once for what reliable background delivery needs: notifications, then freedom from battery restrictions. */
+/** Asks once for what reliable background delivery needs: notifications, then freedom from battery restrictions. Then offers to hide the notice that comes with it. */
 @SuppressLint("BatteryLife")
 @Composable
 private fun BackgroundSetup(repo: Repo) {
     val context = LocalContext.current
     var explain by remember { mutableStateOf(false) }
+    var offer by remember { mutableStateOf(false) }
+    fun offerHiding() {
+        if (repo.noticeAsked || !repo.instantDelivery || !Notifications.connectionShown(context)) return
+        repo.noticeAsked = true
+        offer = true
+    }
     fun next() {
         val free = context.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(context.packageName)
-        if (!free) explain = true
+        if (!free) explain = true else offerHiding()
     }
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { next() }
     LaunchedEffect(Unit) {
-        if (repo.batteryAsked) return@LaunchedEffect
+        if (repo.batteryAsked) { offerHiding(); return@LaunchedEffect }
         repo.batteryAsked = true
         if (Build.VERSION.SDK_INT >= 33) ask.launch(Manifest.permission.POST_NOTIFICATIONS) else next()
     }
@@ -151,8 +158,15 @@ private fun BackgroundSetup(repo: Repo) {
         onDismissRequest = { explain = false },
         title = { Text("Keep mail up to date") },
         text = { Text("Android pauses apps to save battery. Let MailFast run in the background, and new mail will be here before you open the app.") },
-        confirmButton = { TextButton({ explain = false; context.startActivity(batteryRequest(context.packageName)) }) { Text("Continue") } },
-        dismissButton = { TextButton({ explain = false }) { Text("Not now") } },
+        confirmButton = { TextButton({ explain = false; offerHiding(); context.startActivity(batteryRequest(context.packageName)) }) { Text("Continue") } },
+        dismissButton = { TextButton({ explain = false; offerHiding() }) { Text("Not now") } },
+    )
+    if (offer) AlertDialog(
+        onDismissRequest = { offer = false },
+        title = { Text("Hide the standing notice?") },
+        text = { Text("While MailFast listens for new mail, Android shows a notice and an icon at the top of the screen. Only you can hide them: turn off the switch on the next page. New mail still arrives and is announced.") },
+        confirmButton = { TextButton({ offer = false; context.startActivity(Notifications.connectionSettings(context)) }) { Text("Continue") } },
+        dismissButton = { TextButton({ offer = false }) { Text("Keep it") } },
     )
 }
 

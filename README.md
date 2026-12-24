@@ -38,7 +38,8 @@ New mail raises a notification with buttons to archive it or mark it as read. Wh
 carries a dot. You can turn the dot off in the settings.
 
 This has a price. Android demands a standing notice for an app that keeps a connection open, and it may stop the app to save
-battery unless you allow it to run. Nobody has measured what the connection costs in battery.
+battery unless you allow it to run. Only you can hide the notice; the app offers it once and
+keeps a link to the switch in its settings. Nobody has measured what the connection costs in battery.
 
 ## Signing in
 
@@ -107,7 +108,7 @@ on a local disk:
 
     ./gradlew :app:testDebugUnitTest
 
-The 31 tests run the real sync code against `tools/mock_jmap.py`, a small mail server that needs `python3`. The same server lets
+The 32 tests run the real sync code against `tools/mock_jmap.py`, a small mail server that needs `python3`. The same server lets
 you try the app without an account:
 
 1. Run `python3 tools/mock_jmap.py`.
