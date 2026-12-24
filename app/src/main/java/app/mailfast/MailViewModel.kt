@@ -124,7 +124,7 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun group(mail: List<Email>) = if (repo.conversations) Conversation.group(mail, store.sizes()) else Conversation.single(mail)
+    private fun group(mail: List<Email>) = if (repo.conversations) Conversation.group(mail, store.sizes(), store.starredThreads()) else Conversation.single(mail)
 
     private fun read(box: Mailbox, limit: Int = -1): Pair<List<Conversation>, Int> {
         val whole = repo.conversations
@@ -246,9 +246,10 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
         if (unread.isNotEmpty()) mark(unread, "\$seen", true) else mark(rows.map { it.newest }, "\$seen", false)
     }
 
-    /** One star is enough for a conversation. Taking it away takes them all. */
+    /** One star is enough for a conversation. Taking it away takes them all, also from messages in other folders. */
     fun star(rows: List<Conversation>, on: Boolean) =
-        if (on) mark(rows.filterNot { it.isStarred }.map { it.newest }, "\$flagged", true) else mark(rows.flatMap { it.mail }.filter { it.isStarred }, "\$flagged", false)
+        if (on) mark(rows.filterNot { it.isStarred }.map { it.newest }, "\$flagged", true)
+        else mark(rows.flatMap { if (repo.conversations) store.thread(it.id) else it.mail }.filter { it.isStarred }, "\$flagged", false)
 
     /** The attached PDF on screen. */
     var pdf by mutableStateOf<Attachment?>(null)

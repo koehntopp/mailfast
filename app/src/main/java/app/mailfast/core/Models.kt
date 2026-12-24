@@ -131,17 +131,17 @@ data class Email(
 
 /**
  * One row of the list: the messages of a conversation that are in the folder on screen, the newest first.
- * [size] counts the whole conversation, with replies sent and messages filed elsewhere.
+ * [size] counts the whole conversation, with replies sent and messages filed elsewhere. A star on one of those counts as well.
  */
-data class Conversation(val id: String, val mail: List<Email>, val size: Int = mail.size) {
+data class Conversation(val id: String, val mail: List<Email>, val size: Int = mail.size, private val starredElsewhere: Boolean = false) {
     val newest get() = mail.first()
     val isUnread get() = mail.any { it.isUnread }
-    val isStarred get() = mail.any { it.isStarred }
+    val isStarred get() = starredElsewhere || mail.any { it.isStarred }
 
     companion object {
         /** Keeps the order of [mail], which has the newest first. */
-        fun group(mail: List<Email>, sizes: Map<String, Int> = emptyMap()) =
-            mail.groupBy { it.threadId }.map { (id, m) -> Conversation(id, m, maxOf(m.size, sizes[id] ?: 0)) }
+        fun group(mail: List<Email>, sizes: Map<String, Int> = emptyMap(), starred: Set<String> = emptySet()) =
+            mail.groupBy { it.threadId }.map { (id, m) -> Conversation(id, m, maxOf(m.size, sizes[id] ?: 0), id in starred) }
 
         fun single(mail: List<Email>) = mail.map { Conversation(it.id, listOf(it)) }
     }

@@ -15,7 +15,9 @@ each; a tap opens them. If a long row of old messages would hide the first open 
 
 An action on a row or in the top bar covers the messages that are in the folder on screen. So archiving a conversation leaves your replies in Sent. It
 includes messages too old for the loaded part of the list, or they would bring the row back. Two actions touch one message only: marking as unread and
-adding a star go to the newest. Labels go to every message on the page. Each open message has a menu for itself.
+adding a star go to the newest one in this folder, not to your reply in Sent.
+
+A conversation is a favourite if any message in it has a star, in whatever folder. Removing the star removes all of them. Labels go to every message on the page. Each open message has a menu for itself.
 
 Messages in Trash, Spam and Drafts show only when that folder is open.
 

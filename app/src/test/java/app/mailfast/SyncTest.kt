@@ -591,6 +591,25 @@ class SyncTest {
         assertEquals(2, store.conversations("in").first { it.id == first.threadId }.size)
     }
 
+    @Test fun aStarOnAnyMessageMakesAFavourite() = runBlocking {
+        val received = say("Trip", "S", "ago" to 9)
+        val sent = say("Re: Trip", "S", "ago" to 8, "box" to "se")
+        engine.sync()
+        fun favourite() = store.conversations("in", starred = true).any { it.id == "S" && it.isStarred }
+        fun starred() = store.conversations("in").first { it.id == "S" }.isStarred
+        assertFalse(favourite() || starred())
+        for (id in listOf(sent, received)) {
+            store.perform(MailOp.Keyword("\$flagged", true), listOf(id))
+            assertTrue(favourite() && starred())
+            store.perform(MailOp.Keyword("\$flagged", false), listOf(id))
+            assertFalse(favourite() || starred())
+        }
+        engine.sync() // or the changes still waiting here would be sent after the next one, and win
+        patch(sent, "keywords", "\$flagged") // set in Fastmail, or on another device
+        engine.sync()
+        assertTrue(favourite() && starred())
+    }
+
     @Test fun conversationsCanBeSwitchedOff() = runBlocking {
         say("Plans", "T", "ago" to 200_000)
         say("Re: Plans", "T")

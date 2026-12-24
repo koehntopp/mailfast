@@ -100,17 +100,20 @@ class Store(context: Context, name: String? = "mail.db") : SQLiteOpenHelper(cont
      * also those too old for the list. Otherwise archiving it would leave some behind.
      */
     fun conversations(mailbox: String, limit: Int = -1, starred: Boolean = false): List<Conversation> {
-        val which = if (starred) "e.json LIKE '%\"\$flagged\":true%'" else "e.received>=${if (reachedEnd(mailbox)) 0 else floor(mailbox) ?: 0}"
+        val which = if (starred) "t.id IN ($STARRED)" else "e.received>=${if (reachedEnd(mailbox)) 0 else floor(mailbox) ?: 0}"
         val mail = query(
             "SELECT e.json FROM thread t JOIN membership m ON m.email=t.email AND m.mailbox=? JOIN email e ON e.id=t.email WHERE t.id IN " +
                 "(SELECT t.id FROM membership m JOIN email e ON e.id=m.email JOIN thread t ON t.email=e.id WHERE m.mailbox=? AND $which ORDER BY e.received DESC LIMIT $limit) " +
                 "ORDER BY e.received DESC, e.id", mailbox, mailbox,
         ) { Email.of(JSONObject(it.getString(0))) }
-        return Conversation.group(mail, if (mailbox in asides()) emptyMap() else sizes())
+        return if (mailbox in asides()) Conversation.group(mail) else Conversation.group(mail, sizes(), starredThreads())
     }
 
     /** Folders whose messages only show when the folder itself is open. */
     private fun asides() = mailboxes.filter { it.role in ASIDES }.map { it.id }
+
+    /** Conversations with a star on any message, in whatever folder it is. */
+    fun starredThreads(): Set<String> = query(STARRED) { it.getString(0) }.toSet()
 
     fun sizes(): Map<String, Int> {
         val out = asides()
@@ -239,5 +242,6 @@ class Store(context: Context, name: String? = "mail.db") : SQLiteOpenHelper(cont
 
     companion object {
         val ASIDES = setOf("trash", "junk", "drafts")
+        private const val STARRED = "SELECT t.id FROM email e JOIN thread t ON t.email=e.id WHERE e.json LIKE '%\"\$flagged\":true%'"
     }
 }

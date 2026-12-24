@@ -123,7 +123,7 @@ fun ReaderScreen(model: MailViewModel, reading: Reading) {
                 BarButton(Icons.AutoMirrored.Filled.ArrowBack, "Back") { model.close() }
                 Spacer(Modifier.weight(1f))
                 if (e == null) return@Row
-                BarButton(if (row.isStarred) Icons.Default.Star else Icons.Outlined.StarOutline, if (row.isStarred) "Remove star" else "Star", if (row.isStarred) palette.star else palette.accent) { model.star(listOf(row), !row.isStarred) }
+                BarButton(if (row.isStarred) Icons.Default.Star else Icons.Outlined.StarOutline, if (row.isStarred) "Remove star" else "Star", if (row.isStarred) palette.star else palette.accent) { model.star(listOf(Conversation(id, subjects().asReversed())), !row.isStarred) }
                 BarButton(Icons.AutoMirrored.Outlined.Label, "Labels") { labelling = true }
                 BarButton(Icons.Outlined.Archive, "Archive") { leaving { model.archive(subjects()) } }
                 BarButton(Icons.Outlined.Delete, "Delete") { if (subjects().all { model.box("trash")?.id in it.mailboxIds }) deleting = true else leaving { model.trash(subjects()) } }
@@ -131,7 +131,7 @@ fun ReaderScreen(model: MailViewModel, reading: Reading) {
                     BarButton(Icons.Default.MoreVert, "More") { menu = true }
                     DropdownMenu(menu, { menu = false }) {
                         @Composable fun item(label: String, run: () -> Unit) = DropdownMenuItem({ Text(label) }, { menu = false; run() })
-                        item("Mark as unread") { leaving { model.mark(listOf(e), "\$seen", false) } }
+                        item("Mark as unread") { leaving { model.mark(subjects().takeLast(1), "\$seen", false) } }
                         item("Move to…") { moving = true }
                         item(if (e.isMuted) "Unmute" else "Mute") { model.mark(mail, "\$muted", !e.isMuted) }
                         model.box("junk")?.takeIf { it.id !in e.mailboxIds }?.let { junk -> item("Report spam") { leaving { model.move(subjects(), junk) } } }
