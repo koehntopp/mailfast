@@ -20,6 +20,39 @@ The people and messages in these pictures are made up.
 Download the APK from the [latest release](https://github.com/koehntopp/mailfast/releases/latest) and open it on the phone. Android will ask whether your
 browser may install apps. MailFast is not in the Play Store and does not update itself, so look there for new versions.
 
+## Gestures and other things you cannot see
+
+Most of the screen explains itself. These things do not.
+
+<p>
+  <img src="docs/screenshots/swipe.png" width="24%" alt="A row of the list pulled to the left, with the archive sign on green behind it">
+  <img src="docs/screenshots/select.png" width="24%" alt="Two messages selected, with square boxes and a bar of actions at the bottom">
+  <img src="docs/screenshots/turn.png" width="24%" alt="One message sliding out to the left and the next one coming in">
+</p>
+
+In the list:
+
+| Do this | and this happens |
+| --- | --- |
+| Tap the house | You are at the top of the inbox, also from another folder or a search. |
+| Tap the folder's name | The list of folders and labels opens. |
+| Swipe a message left | It goes to the archive. In the archive it goes to the trash, and in the trash the app asks before it deletes it for good. |
+| Swipe a message right | It changes between read and unread. |
+| Hold a message | It is selected. Tap others to add them, then choose what to do at the bottom. Untick the last one and the selection ends. |
+| Pull the list down | The app asks Fastmail for news at once. You should rarely need this. |
+| Go back | A search closes, or another folder gives way to the inbox. |
+
+In an open message:
+
+| Do this | and this happens |
+| --- | --- |
+| Swipe left or right | The next or the previous message in the list opens. After a search, it is the next or previous result. |
+| Tap the sender | All the addresses appear: to, copy and reply. |
+| Pinch a message with a layout of its own | It zooms. A finger then moves around in it; to turn to another message, zoom out or swipe on the sender's line. |
+| Tap the first page of a PDF | The whole file opens. |
+
+After you archive, move or delete a message, "Undo" stands at the bottom for a few seconds. It cannot bring back what you deleted from the trash.
+
 ## How the mail gets there first
 
 The screens read only from a database on the phone. The network writes to that database and never talks to the screens, so a slow
@@ -28,8 +61,6 @@ connection cannot hold up the list.
 `PushService` holds one connection open to Fastmail, which sends a line down it when mail arrives. The app then asks what has
 changed since last time and fetches only that. If the connection breaks, `SyncWorker` checks every 15 minutes and starts it again.
 The 50 newest inbox messages are stored whole, so you can read them in a tunnel.
-
-In an open message, swipe left for the next one in the list and right for the previous one.
 
 When you archive or star a message, the phone changes its own copy at once and puts the change in a queue. The change stays in
 the queue until Fastmail answers.
