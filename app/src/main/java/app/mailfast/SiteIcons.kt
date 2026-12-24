@@ -6,6 +6,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
+import app.mailfast.core.publicOnly
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
@@ -13,18 +14,13 @@ import okhttp3.Request
 import okhttp3.Response
 import java.io.ByteArrayOutputStream
 import java.io.IOException
-import java.net.InetAddress
 import java.util.concurrent.TimeUnit
 
 /** Finds the icon on a company's own website. Everything that comes from there is untrusted. */
 class SiteIcons(http: OkHttpClient) {
     // No step down to plain http, and nothing inside the home network, wherever a site may point.
     private val open = http.newBuilder().callTimeout(10, TimeUnit.SECONDS).followSslRedirects(false).build()
-    private val guarded = open.newBuilder().addNetworkInterceptor { chain ->
-        val address = chain.connection()?.route()?.socketAddress?.address
-        if (!chain.request().isHttps || address == null || !isPublic(address)) throw IOException("Not a public website.")
-        chain.proceed(chain.request())
-    }.build()
+    private val guarded = open.publicOnly()
 
     /** A PNG, or an empty array if the site has no usable icon. Throws if the site could not be asked. [test] stands in for all sites. */
     fun find(domain: String, test: String? = null): ByteArray {
@@ -94,8 +90,5 @@ class SiteIcons(http: OkHttpClient) {
             Canvas(out).drawBitmap(image, null, RectF(left, top, SIZE - left, SIZE - top), Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG))
             return ByteArrayOutputStream().also { out.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
         }
-
-        fun isPublic(a: InetAddress) = !(a.isAnyLocalAddress || a.isLoopbackAddress || a.isLinkLocalAddress || a.isSiteLocalAddress || a.isMulticastAddress ||
-            (a.address.size == 16 && a.address[0].toInt() and 0xfe == 0xfc) || (a.address.size == 4 && a.address[0].toInt() == 100 && a.address[1].toInt() and 0xc0 == 64))
     }
 }

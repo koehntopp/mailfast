@@ -20,7 +20,7 @@ Screens are checked by hand in the emulator. Android 17 blocks local network add
 
 ## Consequences
 
-The 32 tests take about 5 seconds. The mock says what we believe Fastmail says, so it cannot catch a wrong belief. New server behaviour goes into the mock first.
+The 37 tests take about 5 seconds. The mock says what we believe Fastmail says, so it cannot catch a wrong belief. New server behaviour goes into the mock first.
 
 There are no automated tests of the screens and no continuous integration.
 

@@ -50,6 +50,7 @@ fun SettingsScreen(model: MailViewModel) {
     var instant by remember { mutableStateOf(repo.instantDelivery) }
     var images by remember { mutableStateOf(repo.remoteImages) }
     var favourites by remember { mutableStateOf(repo.favouritesFirst) }
+    var conversations by remember { mutableStateOf(repo.conversations) }
     val pictures by repo.senderPictures.collectAsState()
     val dot by repo.unreadDot.collectAsState()
     var free by remember { mutableStateOf(true) }
@@ -81,6 +82,7 @@ fun SettingsScreen(model: MailViewModel) {
             model.signIn { openSignInPage(context, model, it) }
         }
         Section("Mail list")
+        Toggle("Conversations", "Messages and their replies share one line in the list and one page.", conversations) { conversations = it; repo.conversations = it }
         Toggle("Favourites at the top", "Starred messages stay above the rest of the folder.", favourites) { favourites = it; repo.favouritesFirst = it }
         Toggle("Sender pictures", "Photos from Gravatar, which is sent a scrambled form of each sender's address, and the logos of companies, partly from their own websites.", pictures) { repo.setSenderPictures(it) }
         Section("New mail")

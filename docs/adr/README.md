@@ -33,6 +33,8 @@ What was decided for MailFast, why, and what was turned down. Read the records t
 | 26 | [GitHub builds, signs and publishes releases](0026-releases.md) | owner |
 | 27 | [Take what other apps share](0027-share-sheet.md) | both |
 | 28 | [Swipe between messages](0028-swipe-between-messages.md) | both |
+| 29 | [Conversations share a row and a page](0029-conversations.md) | both |
+| 30 | [Unsubscribe on the message's own word](0030-unsubscribe.md) | both |
 
 "Owner" means the owner asked for it. "Building" means it was chosen while building and nobody has argued it out. "Both" means the
 owner set the goal and the method was chosen while building.
@@ -46,7 +48,7 @@ These were left open. Each needs an answer before the work it blocks.
 | What does the open connection cost in battery? | Calling [ADR 5](0005-background-delivery.md) proven |
 | Do company logos show on the owner's own mail? | Calling [ADR 12](0012-company-logos.md) proven |
 | Should a verified logo come before Gravatar? | Nothing, but see the risk in [ADR 11](0011-gravatar.md) |
-| Conversations, several accounts, sending offline? | Each changes the cache; decide before building on it |
+| Several accounts, sending offline? | Each changes the cache; decide before building on it |
 
 ## Template
 

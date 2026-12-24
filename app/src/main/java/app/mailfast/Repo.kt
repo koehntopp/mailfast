@@ -18,6 +18,11 @@ import app.mailfast.core.OAuth
 import app.mailfast.core.SignInError
 import app.mailfast.core.Store
 import app.mailfast.core.SyncEngine
+import app.mailfast.core.Draft
+import app.mailfast.core.Identity
+import app.mailfast.core.MethodError
+import app.mailfast.core.Unsubscribe
+import app.mailfast.core.publicOnly
 import app.mailfast.core.Unauthorized
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -32,6 +37,9 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import java.util.concurrent.TimeUnit
 import org.json.JSONObject
 
 /** The one place that knows about the account, the cache and the connection. Lives as long as the process. */
@@ -61,6 +69,9 @@ class Repo(private val context: Context) {
     var favouritesFirst: Boolean
         get() = prefs.getBoolean("favourites", true)
         set(v) { prefs.edit { putBoolean("favourites", v) }; version.update { it + 1 } }
+    var conversations: Boolean
+        get() = prefs.getBoolean("conversations", true)
+        set(v) { prefs.edit { putBoolean("conversations", v) }; version.update { it + 1 }; if (v) syncSoon() }
     val unreadDot = MutableStateFlow(prefs.getBoolean("unreadDot", true))
     fun setUnreadDot(on: Boolean) { prefs.edit { putBoolean("unreadDot", on) }; unreadDot.value = on }
 
@@ -93,6 +104,21 @@ class Repo(private val context: Context) {
     }
 
     val attachments = Attachments(context)
+
+    private val outside by lazy { OkHttpClient.Builder().callTimeout(20, TimeUnit.SECONDS).build().publicOnly() }
+
+    /** Leaves a mailing list. Throws if that did not work. [from] is the address the list knows. */
+    suspend fun unsubscribe(way: Unsubscribe.Way, from: Identity?) = withContext(Dispatchers.IO) {
+        when (way) {
+            is Unsubscribe.Click -> Unsubscribe.click(outside, way.url)
+            is Unsubscribe.Mail -> {
+                val engine = engine.value ?: throw Unauthorized()
+                engine.send(Draft(to = way.to, subject = way.subject, text = way.text), from ?: throw MethodError("noIdentity", "This account has no address to send from."))
+                syncSoon()
+            }
+            is Unsubscribe.Page -> Unit // the browser does the rest
+        }
+    }
 
     /** Fetches the small PDFs of the newest inbox mail, but not at the cost of mobile data. */
     private fun preparePdfs() {
@@ -146,7 +172,7 @@ class Repo(private val context: Context) {
 
     private fun makeEngine(c: Credentials, session: JSONObject? = store.get("session")?.let(::JSONObject)): SyncEngine {
         val auth = Auth(c) { vault.credentials = it }
-        return SyncEngine(store, JmapClient(auth, session), onChange = { version.update { it + 1 } }, onArrived = ::arrived)
+        return SyncEngine(store, JmapClient(auth, session), onChange = { version.update { it + 1 } }, onArrived = ::arrived, conversations = { conversations })
     }
 
     private fun arrived(mail: List<Email>) {

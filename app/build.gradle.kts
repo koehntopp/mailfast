@@ -10,8 +10,8 @@ android {
         applicationId = "app.mailfast"
         minSdk = 29
         targetSdk = 37
-        versionCode = 21
-        versionName = "1.20"
+        versionCode = 22
+        versionName = "1.21"
     }
     buildFeatures { compose = true; buildConfig = true }
     compileOptions {

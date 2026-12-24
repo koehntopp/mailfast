@@ -8,7 +8,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /** The on-disk mail cache. The screens only ever read from here, never from the network. */
-class Store(context: Context, name: String? = "mail.db") : SQLiteOpenHelper(context, name, null, 4) {
+class Store(context: Context, name: String? = "mail.db") : SQLiteOpenHelper(context, name, null, 5) {
     init { setWriteAheadLoggingEnabled(name != null) }
 
     override fun onCreate(db: SQLiteDatabase) {
@@ -20,16 +20,25 @@ class Store(context: Context, name: String? = "mail.db") : SQLiteOpenHelper(cont
         // Bodies are split into chunks because Android cannot read a database row larger than about 2 MB.
         db.execSQL("CREATE TABLE body(id TEXT, part INTEGER, json TEXT, PRIMARY KEY(id, part)) WITHOUT ROWID")
         createContacts(db)
+        createThreads(db)
         db.execSQL("CREATE TABLE ops(seq INTEGER PRIMARY KEY AUTOINCREMENT, email TEXT, json TEXT)")
     }
 
-    /** Versions 2 and 4 know more about senders. Forgetting the state makes the next sync fetch the list afresh; until then the old one stays. */
+    /** Versions 2 and 4 know more about senders, version 5 about conversations. Forgetting the state makes the next sync fetch the list afresh; until then the old one stays. */
     override fun onUpgrade(db: SQLiteDatabase, old: Int, new: Int) {
-        if (old < 4) db.execSQL("DELETE FROM kv WHERE key='emailState'")
+        if (old < 5) db.execSQL("DELETE FROM kv WHERE key='emailState'")
         if (old < 3) createContacts(db)
+        if (old < 5) { createThreads(db); db.execSQL("INSERT OR IGNORE INTO thread SELECT id, id FROM email") }
     }
 
     private fun createContacts(db: SQLiteDatabase) = db.execSQL("CREATE TABLE IF NOT EXISTS contact(email TEXT, name TEXT, hints TEXT)")
+
+    /** Which conversation a message is part of, and the conversations of which every message is here. */
+    private fun createThreads(db: SQLiteDatabase) {
+        db.execSQL("CREATE TABLE IF NOT EXISTS thread(email TEXT PRIMARY KEY, id TEXT) WITHOUT ROWID")
+        db.execSQL("CREATE INDEX IF NOT EXISTS thread_id ON thread(id)")
+        db.execSQL("CREATE TABLE IF NOT EXISTS whole(id TEXT PRIMARY KEY) WITHOUT ROWID")
+    }
 
     fun <T> transaction(work: () -> T): T {
         val db = writableDatabase
@@ -86,6 +95,35 @@ class Store(context: Context, name: String? = "mail.db") : SQLiteOpenHelper(cont
             "ORDER BY e.received DESC, e.id", mailbox,
     ) { Email.of(JSONObject(it.getString(0))) }
 
+    /**
+     * A folder as conversations. One is in the list if a message of it would be, and then has all its messages from this folder,
+     * also those too old for the list. Otherwise archiving it would leave some behind.
+     */
+    fun conversations(mailbox: String, limit: Int = -1, starred: Boolean = false): List<Conversation> {
+        val which = if (starred) "e.json LIKE '%\"\$flagged\":true%'" else "e.received>=${if (reachedEnd(mailbox)) 0 else floor(mailbox) ?: 0}"
+        val mail = query(
+            "SELECT e.json FROM thread t JOIN membership m ON m.email=t.email AND m.mailbox=? JOIN email e ON e.id=t.email WHERE t.id IN " +
+                "(SELECT t.id FROM membership m JOIN email e ON e.id=m.email JOIN thread t ON t.email=e.id WHERE m.mailbox=? AND $which ORDER BY e.received DESC LIMIT $limit) " +
+                "ORDER BY e.received DESC, e.id", mailbox, mailbox,
+        ) { Email.of(JSONObject(it.getString(0))) }
+        return Conversation.group(mail, if (mailbox in asides()) emptyMap() else sizes())
+    }
+
+    /** Folders whose messages only show when the folder itself is open. */
+    private fun asides() = mailboxes.filter { it.role in ASIDES }.map { it.id }
+
+    fun sizes(): Map<String, Int> {
+        val out = asides()
+        return query("SELECT t.id, COUNT(DISTINCT m.email) FROM membership m JOIN thread t ON t.email=m.email WHERE m.mailbox NOT IN (${out.joinToString { "?" }}) " +
+            "GROUP BY t.id HAVING COUNT(DISTINCT m.email)>1", *out.toTypedArray()) { it.getString(0) to it.getInt(1) }.toMap()
+    }
+
+    /** Every message of a conversation that is here, the oldest first. */
+    fun thread(id: String): List<Email> = query("SELECT e.json FROM thread t JOIN email e ON e.id=t.email WHERE t.id=? ORDER BY e.received, e.id", id) { Email.of(JSONObject(it.getString(0))) }
+
+    fun isWhole(thread: String) = query("SELECT 1 FROM whole WHERE id=?", thread) { true }.isNotEmpty()
+    fun setWhole(thread: String) = exec("INSERT OR IGNORE INTO whole VALUES(?)", thread)
+
     fun hasStarred(mailbox: String) = get("starred:$mailbox") != null
     fun setHasStarred(mailbox: String) = set("starred:$mailbox", "1")
 
@@ -129,12 +167,14 @@ class Store(context: Context, name: String? = "mail.db") : SQLiteOpenHelper(cont
         exec("INSERT OR REPLACE INTO email VALUES(?,?,?)", e.id, e.receivedAt, e.json().toString())
         exec("DELETE FROM membership WHERE email=?", e.id)
         for (mb in e.mailboxIds) exec("INSERT INTO membership VALUES(?,?)", mb, e.id)
+        exec("INSERT OR REPLACE INTO thread VALUES(?,?)", e.id, e.threadId)
     }
 
     fun remove(id: String) {
         exec("DELETE FROM email WHERE id=?", id)
         exec("DELETE FROM membership WHERE email=?", id)
         exec("DELETE FROM body WHERE id=?", id)
+        exec("DELETE FROM thread WHERE email=?", id)
     }
 
     /** Stores server data with any local changes that are still queued re-applied on top. */
@@ -144,7 +184,7 @@ class Store(context: Context, name: String? = "mail.db") : SQLiteOpenHelper(cont
     }
 
     fun clearMail() {
-        for (t in listOf("email", "membership", "body")) exec("DELETE FROM $t")
+        for (t in listOf("email", "membership", "body", "thread", "whole")) exec("DELETE FROM $t")
         exec("DELETE FROM kv WHERE key LIKE 'floor:%' OR key LIKE 'end:%' OR key LIKE 'starred:%'")
     }
 
@@ -196,4 +236,8 @@ class Store(context: Context, name: String? = "mail.db") : SQLiteOpenHelper(cont
     fun queuedOps(id: String) = query("SELECT seq,email,json FROM ops WHERE email=? ORDER BY seq", id, map = ::op)
     fun nextOps(limit: Int) = query("SELECT seq,email,json FROM ops ORDER BY seq LIMIT $limit", map = ::op)
     fun finishOp(seq: Long) = exec("DELETE FROM ops WHERE seq=?", seq)
+
+    companion object {
+        val ASIDES = setOf("trash", "junk", "drafts")
+    }
 }

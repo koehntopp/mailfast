@@ -315,8 +315,8 @@ class SyncTest {
         avatars.clear()
         assertThrows("nothing inside the home network", java.io.IOException::class.java) { SiteIcons(okhttp3.OkHttpClient()).find("127.0.0.1") }
         for (a in listOf("127.0.0.1", "10.0.0.5", "192.168.1.1", "172.16.0.1", "169.254.1.1", "100.64.0.1", "::1", "fd00::1", "fe80::1"))
-            assertFalse(a, SiteIcons.isPublic(java.net.InetAddress.getByName(a)))
-        assertTrue(SiteIcons.isPublic(java.net.InetAddress.getByName("8.8.8.8")))
+            assertFalse(a, isPublic(java.net.InetAddress.getByName(a)))
+        assertTrue(isPublic(java.net.InetAddress.getByName("8.8.8.8")))
         // A change from another device must not lose the website.
         patch(id, "keywords", "\$seen"); engine.sync()
         assertEquals("paper.example", store.email(id)!!.site)
@@ -533,6 +533,101 @@ class SyncTest {
         val big = Body("x".repeat(5_000_000), "é", emptyList(), false)
         store.setBody("big", big)
         assertEquals(big, store.body("big"))
+    }
+
+    private fun say(subject: String, thread: String, vararg more: Pair<String, Any>) = JSONObject(http("/ctl/deliver",
+        JSONObject().put("name", "Ann").put("email", "ann@example.com").put("subject", subject).put("text", "Hi").put("thread", thread).also { o -> more.forEach { (k, v) -> o.put(k, v) } })).getString("id")
+
+    @Test fun aConversationIsOneRowWithAllItsParts() = runBlocking {
+        val day = 24 * 60
+        val ancient = say("Plans", "T", "ago" to 90 * day, "keywords" to JSONArray(listOf("\$seen"))) // far below the loaded part of the inbox
+        val sent = say("Re: Plans", "T", "ago" to 80 * day, "box" to "se", "keywords" to JSONArray(listOf("\$seen")))
+        val binned = say("Re: Plans", "T", "ago" to 70 * day, "box" to "tr")
+        val fresh = say("Re: Plans", "T")
+        engine.sync()
+        val row = store.conversations("in").first()
+        assertEquals("T", row.id)
+        assertEquals("the old one is in this folder too", listOf(fresh, ancient), row.mail.map { it.id })
+        assertEquals("the reply counts, the deleted one does not", 3, row.size)
+        assertTrue(row.isUnread)
+        assertFalse("the plain list still stops where it may have gaps", inbox().any { it.id == ancient })
+        assertEquals(listOf(ancient, sent, binned, fresh), store.thread("T").map { it.id })
+        assertEquals(listOf(binned), store.conversations("tr").single().mail.map { it.id })
+        assertEquals(1, store.conversations("tr").single().size)
+
+        // Known conversations cost nothing more.
+        http("/ctl/clearlog", JSONObject())
+        engine.sync()
+        assertFalse("Thread/get" in JSONArray(http("/ctl/log")).strings())
+        // Archiving the row leaves nothing of it behind.
+        store.perform(MailOp.Move("in", "ar"), row.mail.map { it.id })
+        engine.sync()
+        assertFalse(store.conversations("in").any { it.id == "T" })
+        // A new message brings the row back, with itself only, and the conversation is still whole.
+        val again = say("Re: Plans", "T")
+        engine.sync()
+        assertEquals(listOf(again), store.conversations("in").first().mail.map { it.id })
+        assertEquals(4, store.conversations("in").first().size)
+        store.perform(MailOp.Destroy, listOf(again))
+        assertEquals(4, store.thread("T").size)
+    }
+
+    @Test fun conversationsCoverTheSameMailAsTheList() = runBlocking {
+        engine.sync()
+        val rows = store.conversations("in")
+        assertEquals(inbox().map { it.id }, rows.flatMap { it.mail }.map { it.id })
+        assertEquals(listOf("Briefing suggestion", "Older message 100"), store.conversations("in", starred = true).map { it.newest.subject })
+        assertEquals(30, store.conversations("in", limit = 30).size)
+        while (!store.reachedEnd("in")) engine.loadMore("in")
+        assertEquals(138, store.conversations("in").size)
+    }
+
+    @Test fun aReplyJoinsItsConversation() = runBlocking {
+        engine.sync()
+        val first = inbox()[2]
+        engine.send(Draft(to = "fred@example.com", subject = "Re: " + first.subject, text = "Yes", inReplyTo = first.messageId, references = first.messageId), Identity("I1", "Demo User", "demo@example.com"))
+        engine.sync()
+        assertEquals(listOf(first.subject, "Re: " + first.subject), store.thread(first.threadId).map { it.subject })
+        assertEquals(2, store.conversations("in").first { it.id == first.threadId }.size)
+    }
+
+    @Test fun conversationsCanBeSwitchedOff() = runBlocking {
+        say("Plans", "T", "ago" to 200_000)
+        say("Re: Plans", "T")
+        SyncEngine(store, engine.client, {}, {}, { false }).sync()
+        assertEquals(1, store.thread("T").size)
+        assertFalse("Thread/get" in JSONArray(http("/ctl/log")).strings())
+        engine.sync() // switched on again
+        assertEquals(2, store.thread("T").size)
+    }
+
+    @Test fun mailingListsSayHowToLeave() = runBlocking {
+        fun way(vararg links: String, oneClick: Boolean = false) = Unsubscribe(links.toList(), oneClick).way
+        val web = "https://list.example/u?id=1"
+        assertTrue(way("mailto:out@list.example", web, oneClick = true) is Unsubscribe.Click)
+        assertTrue("without the promise of one click, only a person can do it there", way(web) is Unsubscribe.Page)
+        assertTrue("never by plain http", way("http://list.example/u", oneClick = true) is Unsubscribe.Page)
+        assertEquals(Unsubscribe.Mail("out@list.example", "leave me+you", "a\nb"), way(web, "mailto:out@list.example?subject=leave%20me+you&body=a%0Ab&bcc=x@evil.example"))
+        assertEquals(Unsubscribe.Mail("out@list.example", "unsubscribe", "unsubscribe"), way("mailto:out@list.example"))
+        assertEquals("a B", (way("mailto:out@list.example?subject=a%0D%0AB") as Unsubscribe.Mail).subject)
+        assertNull(way("mailto:a@list.example,b@list.example"))
+        assertNull(way("javascript:alert(1)", "mailto:"))
+
+        say("News", "N", "unsubscribe" to JSONArray(listOf(web)), "oneClick" to true)
+        engine.sync()
+        assertTrue(inbox().first().unsubscribe!!.way is Unsubscribe.Click)
+        assertNull("most mail is from no list", inbox()[1].unsubscribe)
+
+        http("/ctl/clearlog", JSONObject())
+        val client = okhttp3.OkHttpClient()
+        Unsubscribe.click(client, okhttp3.HttpUrl.Builder().scheme("http").host("127.0.0.1").port(URI(base).port).addPathSegment("leave").build())
+        assertEquals(listOf("/leave List-Unsubscribe=One-Click"), JSONArray(http("/ctl/log")).strings())
+        fun refused(c: okhttp3.OkHttpClient, path: String) = assertThrows(java.io.IOException::class.java) {
+            Unsubscribe.click(c, okhttp3.HttpUrl.Builder().scheme("http").host("127.0.0.1").port(URI(base).port).addPathSegment(path).build())
+        }
+        refused(client, "leave-moved")
+        refused(client.publicOnly(), "leave")
+        assertEquals("nothing inside the home network is asked", 2, JSONArray(http("/ctl/log")).length())
     }
 
     @Test fun swipingFollowsTheListAsItWasOpened() {

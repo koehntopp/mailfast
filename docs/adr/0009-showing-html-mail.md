@@ -14,6 +14,9 @@ and `tel`.
 
 The sender's real address is always visible under the name, since a name can claim anything. HTML mail is shown on white, in dark mode too.
 
+The web view is never much taller than the screen. It sits in a frame with the full height of the message and moves along as the page is scrolled (`Window` in `ReaderScreen.kt`).
+At first it was as tall as the message. After zooming, the first lines could then no longer be reached, the end had a gap below it, and Android warned that it lacked the memory to draw it.
+
 ## Rejected
 
 - Cleaning the HTML with our own filter: easy to get wrong. The filter that hides remote images is only for looks; the policy and `blockNetworkLoads` do the blocking.

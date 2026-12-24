@@ -9,7 +9,8 @@ import java.time.temporal.ChronoUnit
 import java.util.concurrent.atomic.AtomicLong
 
 /** Keeps the store in step with the server. Only differences travel: an idle sync is one small request. */
-class SyncEngine(val store: Store, val client: JmapClient, private val onChange: () -> Unit, private val onArrived: (List<Email>) -> Unit) {
+class SyncEngine(val store: Store, val client: JmapClient, private val onChange: () -> Unit, private val onArrived: (List<Email>) -> Unit,
+                 private val conversations: () -> Boolean = { true }) {
     // Everything that reads server state and writes it to the store holds this, so old answers never overwrite newer ones.
     private val lock = Mutex()
     private val requested = AtomicLong()
@@ -37,6 +38,8 @@ class SyncEngine(val store: Store, val client: JmapClient, private val onChange:
             if (arrived.isNotEmpty()) onArrived(arrived)
         }
         prefetchBodies()
+        val inbox = store.mailbox("inbox") ?: return
+        lock.withLock { loadThreads(store.list(inbox.id, PAGE).map { it.threadId }) }
     }
 
     private fun mailboxGet() = MethodCall("Mailbox/get", JSONObject().put("ids", JSONObject.NULL).put("properties", JSONArray(Mailbox.PROPERTIES)), "mb")
@@ -163,7 +166,25 @@ class SyncEngine(val store: Store, val client: JmapClient, private val onChange:
             store.setWindow(id, floor, page.size < PAGE || floor == before)
         }
         onChange()
+        loadThreads(page.map { it.threadId })
     }
+
+    /**
+     * Fetches the rest of these conversations, once. From then on the normal sync keeps them whole, because it hears of every new
+     * message in the account.
+     */
+    private suspend fun loadThreads(ids: List<String>) {
+        if (!conversations()) return
+        for (part in ids.distinct().filterNot(store::isWhole).chunked(50)) {
+            val threads = client.call(MethodCall("Thread/get", JSONObject().put("ids", JSONArray(part)), "t"))["t"].objects("list")
+            val missing = threads.flatMap { it.strings("emailIds").takeLast(200) }.filter { store.email(it) == null }
+            val mail = missing.chunked(100).flatMap { get(it) }
+            store.transaction { mail.forEach(store::merge); part.forEach(store::setWhole) }
+            if (mail.isNotEmpty()) onChange()
+        }
+    }
+
+    suspend fun openThread(id: String) = lock.withLock { loadThreads(listOf(id)) }
 
     /** Fetches a folder's starred mail once, however old. From then on the normal sync keeps it current. */
     private suspend fun loadStarred(id: String) {

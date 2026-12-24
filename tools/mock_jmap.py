@@ -6,7 +6,8 @@
 Run "adb reverse tcp:8099 tcp:8099", then choose "Use test server" in a debug build.
 Tests can also skip OAuth: the access token "demo" always works.
 POST /ctl/deliver {"name","email","subject","text"} adds a message ("svg" gives it a verified logo, "auth" sets its verdict headers,
-"files" [{"name","type","data" in base64}] attaches files), POST /ctl/patch {"id","keywords"|"mailboxIds"}
+"files" [{"name","type","data" in base64}] attaches files, "html" is the HTML version, "thread" joins a conversation, "ago" is its age in
+minutes, "unsubscribe" [addresses] and "oneClick" say how to leave the list), POST /ctl/patch {"id","keywords"|"mailboxIds"}
 changes one as if from another device, POST /ctl/contact {card} adds a contact,
 POST /ctl/forget drops the change history, POST /ctl/expire ends all access tokens, POST /ctl/revoke
 ends all sign-ins, GET /ctl/log lists the method calls.
@@ -42,11 +43,11 @@ def record(kind, id):
     for q in list(LISTENERS): q.put(state)
 
 
-def add(name, email, subject, text, when=None, box="in", keywords=(), html=None, attachments=()):
+def add(name, email, subject, text, when=None, box="in", keywords=(), html=None, attachments=(), thread=None):
     global counter
     counter += 1
     id = f"M{counter}"
-    EMAILS[id] = {"id": id, "threadId": "T" + id, "blobId": "raw" + id, "mailboxIds": {box: True}, "keywords": {k: True for k in keywords},
+    EMAILS[id] = {"id": id, "threadId": thread or "T" + id, "blobId": "raw" + id, "mailboxIds": {box: True}, "keywords": {k: True for k in keywords},
                   "from": [{"name": name, "email": email}], "to": [{"name": "Demo User", "email": "demo@example.com"}], "cc": None,
                   "replyTo": None, "subject": subject, "receivedAt": iso(when or datetime.now(timezone.utc)),
                   "preview": " ".join(text.split())[:200], "hasAttachment": any(not a["cid"] for a in attachments),
@@ -150,6 +151,9 @@ def run(name, a, made):
                     p: {"value": v[:limit], "isTruncated": len(v) > limit} for p, v in (("1", text), ("2", html)) if v})
             out.append({k: v for k, v in e.items() if k == "id" or k in a.get("properties", e)})
         return {"state": str(state), "list": out, "notFound": [i for i in a["ids"] if i not in EMAILS]}
+    if name == "Thread/get":
+        members = lambda t: [e["id"] for e in sorted(EMAILS.values(), key=lambda e: e["receivedAt"]) if e["threadId"] == t]
+        return {"state": str(state), "list": [{"id": t, "emailIds": members(t)} for t in a["ids"] if members(t)], "notFound": [t for t in a["ids"] if not members(t)]}
     if name == "Email/changes":
         since = int(a["sinceState"])
         if since < oldest: raise KeyError("cannotCalculateChanges")
@@ -163,7 +167,8 @@ def run(name, a, made):
         r = {"created": {}, "updated": {}, "destroyed": [], "notCreated": {}, "notUpdated": {}, "notDestroyed": {}}
         for key, e in (a.get("create") or {}).items():
             f = e["from"][0]
-            id = add(f["name"], f["email"], e["subject"], e["bodyValues"]["t"]["value"])
+            known = next((m["threadId"] for m in EMAILS.values() if set(m["messageId"]) & set(e.get("references") or [])), None)
+            id = add(f["name"], f["email"], e["subject"], e["bodyValues"]["t"]["value"], thread=known)
             EMAILS[id].update({k: e.get(k) for k in ("mailboxIds", "keywords", "to", "cc", "references")})
             made["#" + key] = id
             r["created"][key] = {"id": id}
@@ -286,6 +291,9 @@ class Handler(BaseHTTPRequestHandler):
         body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
         if self.path.startswith("/oauth/"):
             with LOCK: return self.oauth(body)
+        if self.path.startswith("/leave"):  # stands in for the server of a mailing list
+            LOG.append(f"{self.path} {body.decode()}")
+            return self.reply({}, 200 if self.path == "/leave" else 302)
         if self.path.startswith("/ctl/"):
             a = json.loads(body or b"{}")
             with LOCK:
@@ -295,7 +303,10 @@ class Handler(BaseHTTPRequestHandler):
                         blob = f"file{len(BLOBS)}"
                         BLOBS[blob] = (base64.b64decode(f["data"]), f["type"])
                         files.append({"partId": None, "blobId": blob, "name": f["name"], "type": f["type"], "size": f.get("size", len(BLOBS[blob][0])), "cid": None})
-                    id = add(a["name"], a["email"], a["subject"], a["text"], box=a.get("box", "in"), attachments=files)
+                    id = add(a["name"], a["email"], a["subject"], a["text"], box=a.get("box", "in"), attachments=files, html=a.get("html"), thread=a.get("thread"),
+                             when=datetime.now(timezone.utc) - timedelta(minutes=a.get("ago", 0)), keywords=a.get("keywords", ()))
+                    EMAILS[id]["header:List-Unsubscribe:asURLs"] = a.get("unsubscribe")
+                    EMAILS[id]["header:List-Unsubscribe-Post:asText"] = "List-Unsubscribe=One-Click" if a.get("oneClick") else None
                     EMAILS[id][VERDICT] = a.get("auth") or (verdicts(a["email"].split("@")[1]) if "svg" in a else [])
                     code = base64.b64encode(a.get("svg", "").encode()).decode()
                     EMAILS[id]["header:BIMI-Indicator:asRaw"] = " " + "\r\n    ".join(code[i:i + 70] for i in range(0, len(code), 70)) if code else None

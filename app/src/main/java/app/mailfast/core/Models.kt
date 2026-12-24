@@ -16,6 +16,9 @@ private fun Collection<String>.trueMap() = JSONObject().also { o -> forEach { o.
 data class Address(val name: String?, val email: String) {
     val display get() = name?.takeIf { it.isNotBlank() } ?: email.ifEmpty { "Unknown" }
 
+    /** "Jane" for "Jane Doe" and for "Doe, Jane". */
+    val first get() = display.let { if (',' in it) it.substringAfter(',') else it }.trim().substringBefore(' ').ifEmpty { display }
+
     val formatted: String
         get() {
             if (name.isNullOrBlank()) return email
@@ -80,10 +83,14 @@ data class Email(
     val brand: String? = null,
     /** The website of the confirmed sender, for its icon. See [Bimi.site]. */
     val site: String? = null,
+    /** The conversation this message is part of. Fastmail decides that. */
+    val threadId: String = id,
+    val unsubscribe: Unsubscribe? = null,
 ) {
     val isUnread get() = "\$seen" !in keywords
     val isStarred get() = "\$flagged" in keywords
     val isMuted get() = "\$muted" in keywords
+    val isDraft get() = "\$draft" in keywords
     val isAnswered get() = "\$answered" in keywords
 
     /** The labels to show on this message. Folders with a job of their own are none, and [open] is on every message in view. */
@@ -99,11 +106,12 @@ data class Email(
             .put("preview", preview).put("hasAttachment", hasAttachment)
             .put("messageId", JSONArray(messageId)).put("references", JSONArray(references))
             .putOpt("brand", brand).putOpt("site", site)
+            .put("threadId", threadId).putOpt("unsubscribe", unsubscribe?.json())
     }
 
     companion object {
         val PROPERTIES = listOf("id", "mailboxIds", "keywords", "from", "to", "cc", "replyTo", "subject",
-            "receivedAt", "preview", "hasAttachment", "messageId", "references", Bimi.VERDICT)
+            "receivedAt", "preview", "hasAttachment", "messageId", "references", "threadId", Bimi.VERDICT, Unsubscribe.LINKS, Unsubscribe.POST)
 
         fun of(o: JSONObject): Email {
             fun list(k: String) = o.objects(k).map(Address::of)
@@ -111,12 +119,31 @@ data class Email(
                 list("cc"), list("replyTo"), o.str("subject").orEmpty(), Instant.parse(o.getString("receivedAt")).toEpochMilli(),
                 o.str("preview").orEmpty().trim(), o.optBoolean("hasAttachment"), o.strings("messageId"), o.strings("references"),
                 if (o.has(Bimi.VERDICT)) Bimi.brand(o.strings(Bimi.VERDICT), list("from")) else o.str("brand"),
-                if (o.has(Bimi.VERDICT)) Bimi.site(o.strings(Bimi.VERDICT), list("from")) else o.str("site"))
+                if (o.has(Bimi.VERDICT)) Bimi.site(o.strings(Bimi.VERDICT), list("from")) else o.str("site"),
+                o.str("threadId") ?: o.getString("id"), Unsubscribe.of(o))
         }
 
         /** Applies the only two properties of a message that can change. */
         fun patched(e: Email, o: JSONObject) = e.copy(mailboxIds = o.trueKeys("mailboxIds"), keywords = o.trueKeys("keywords"))
         fun mailboxesOf(o: JSONObject) = o.trueKeys("mailboxIds")
+    }
+}
+
+/**
+ * One row of the list: the messages of a conversation that are in the folder on screen, the newest first.
+ * [size] counts the whole conversation, with replies sent and messages filed elsewhere.
+ */
+data class Conversation(val id: String, val mail: List<Email>, val size: Int = mail.size) {
+    val newest get() = mail.first()
+    val isUnread get() = mail.any { it.isUnread }
+    val isStarred get() = mail.any { it.isStarred }
+
+    companion object {
+        /** Keeps the order of [mail], which has the newest first. */
+        fun group(mail: List<Email>, sizes: Map<String, Int> = emptyMap()) =
+            mail.groupBy { it.threadId }.map { (id, m) -> Conversation(id, m, maxOf(m.size, sizes[id] ?: 0)) }
+
+        fun single(mail: List<Email>) = mail.map { Conversation(it.id, listOf(it)) }
     }
 }
 

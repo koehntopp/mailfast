@@ -5,15 +5,19 @@ import android.net.Uri
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.core.net.toUri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import app.mailfast.core.Address
 import app.mailfast.core.Attachment
+import app.mailfast.core.Conversation
 import app.mailfast.core.Draft
 import app.mailfast.core.Email
 import app.mailfast.core.Identity
 import app.mailfast.core.MailOp
 import app.mailfast.core.Mailbox
+import app.mailfast.core.Store
+import app.mailfast.core.Unsubscribe
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -31,10 +35,16 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 
-/** An open message and those around it. The order stays as it was, so new mail never moves the page being read. */
-class Reading(ids: List<String>, val start: Int, val inSearch: Boolean) {
+/**
+ * An open conversation and those around it. The order stays as it was, so new mail never moves the page being read.
+ * [hits] are the messages it was opened for, if that was not simply the conversation.
+ */
+class Reading(ids: List<String>, val start: Int, val inSearch: Boolean, val hits: Map<String, Set<String>> = emptyMap()) {
     var ids by mutableStateOf(ids)
         private set
+
+    /** What was unread when a page was turned to. Those messages are open on it. */
+    val fresh = HashMap<String, Set<String>>()
 
     /** Adds what [list] now holds below the last message. */
     fun extend(list: List<String>) {
@@ -46,14 +56,14 @@ class Reading(ids: List<String>, val start: Int, val inSearch: Boolean) {
     }
 
     companion object {
-        fun of(id: String, list: List<String>, inSearch: Boolean): Reading {
+        fun of(id: String, list: List<String>, inSearch: Boolean, hits: Map<String, Set<String>> = emptyMap()): Reading {
             val at = list.indexOf(id)
-            return if (at < 0) Reading(listOf(id), 0, inSearch) else Reading(list, at, inSearch)
+            return if (at < 0) Reading(listOf(id), 0, inSearch, hits) else Reading(list, at, inSearch, hits)
         }
     }
 }
 
-class Notice(val text: String, val undo: (() -> Unit)? = null)
+class Notice(val text: String, val action: String = "Undo", val undo: (() -> Unit)? = null)
 
 class MailViewModel(app: Application) : AndroidViewModel(app) {
     val repo = (app as App).repo
@@ -66,10 +76,13 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
         private set
 
     // Read right here, before the first frame, so the app opens with mail on screen.
-    var emails by mutableStateOf(emptyList<Email>())
+    var rows by mutableStateOf(emptyList<Conversation>())
+        private set
+    /** Up to where the folder is loaded. */
+    var loadedTo by mutableStateOf<Long?>(null)
         private set
 
-    /** How many of [emails], from the top, are favourites. */
+    /** How many of [rows], from the top, are favourites. */
     var favourites by mutableStateOf(0)
         private set
     var opening by mutableStateOf(false)
@@ -79,7 +92,9 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
 
     var query by mutableStateOf("")
         private set
-    var results by mutableStateOf(emptyList<Email>())
+    private var hits = emptyList<Email>()
+        set(v) { field = v; results = group(v) }
+    var results by mutableStateOf(emptyList<Conversation>())
         private set
     var searching by mutableStateOf(false)
         private set
@@ -109,24 +124,35 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun read(box: Mailbox, limit: Int = -1): Pair<List<Email>, Int> {
-        val top = if (repo.favouritesFirst && box.role != "trash" && box.role != "junk") store.starred(box.id) else emptyList()
+    private fun group(mail: List<Email>) = if (repo.conversations) Conversation.group(mail, store.sizes()) else Conversation.single(mail)
+
+    private fun read(box: Mailbox, limit: Int = -1): Pair<List<Conversation>, Int> {
+        val whole = repo.conversations
+        val top = when {
+            !repo.favouritesFirst || box.role == "trash" || box.role == "junk" -> emptyList()
+            whole -> store.conversations(box.id, starred = true)
+            else -> Conversation.single(store.starred(box.id))
+        }
         val ids = top.mapTo(HashSet()) { it.id }
-        return top + store.list(box.id, limit).filterNot { it.id in ids } to top.size
+        val all = if (whole) store.conversations(box.id, limit) else Conversation.single(store.list(box.id, limit))
+        return top + all.filterNot { it.id in ids } to top.size
     }
 
-    private fun show(list: Pair<List<Email>, Int>) { emails = list.first; favourites = list.second }
+    private fun show(list: Pair<List<Conversation>, Int>) { rows = list.first; favourites = list.second }
 
     private suspend fun reload(id: String?) {
         val boxes = withContext(Dispatchers.IO) { store.mailboxes }
         val current = boxes.firstOrNull { it.id == id } ?: boxes.firstOrNull { it.role == "inbox" }
-        val list = withContext(Dispatchers.IO) { current?.let { read(it) } ?: (emptyList<Email>() to 0) }
-        val found = withContext(Dispatchers.IO) { results.mapNotNull { store.email(it.id) } }
+        val list = withContext(Dispatchers.IO) { current?.let { read(it) } ?: (emptyList<Conversation>() to 0) }
+        val floor = withContext(Dispatchers.IO) { current?.let { store.floor(it.id) } }
+        val before = hits
+        val found = withContext(Dispatchers.IO) { before.mapNotNull { store.email(it.id) } }
         mailboxes = boxes
         mailbox = current
         show(list)
-        if (query.isNotEmpty()) results = found
-        reading?.let { r -> r.extend((if (r.inSearch) results else emails).map { it.id }) }
+        loadedTo = floor
+        if (query.isNotEmpty() && hits === before) hits = found
+        reading?.let { r -> r.extend((if (r.inSearch) results else rows).map { it.id }) }
         if (selected.value == null) selected.value = current?.id
     }
 
@@ -140,7 +166,7 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
         mailbox = box
         selected.value = box.id
         quietly {
-            opening = emails.isEmpty() && !store.wasOpened(box.id)
+            opening = rows.isEmpty() && !store.wasOpened(box.id)
             try { repo.engine.value?.openMailbox(box.id) } finally { opening = false }
             repo.prepareAvatars()
         }
@@ -161,14 +187,14 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
         query = text
         searchJob?.cancel()
         searching = false
-        if (text.isBlank()) { results = emptyList(); return }
+        if (text.isBlank()) { hits = emptyList(); return }
         searchJob = quietly {
-            results = withContext(Dispatchers.IO) { store.search(text) }
+            hits = withContext(Dispatchers.IO) { store.search(text) }
             if (text.length < 2) return@quietly
             searching = true
             try {
                 delay(300)
-                repo.engine.value?.let { results = it.search(text) }
+                repo.engine.value?.let { hits = it.search(text) }
                 searching = false
                 repo.prepareAvatars()
             } finally { if (query == text) searching = false }
@@ -179,20 +205,50 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
 
     fun open(id: String) {
         val inSearch = query.isNotEmpty()
-        reading = Reading.of(id, (if (inSearch) results else emails).map { it.id }, inSearch)
-        read(id)
+        val list = if (inSearch) results else rows
+        show(Reading.of(id, list.map { it.id }, inSearch, if (inSearch) list.associate { c -> c.id to c.mail.mapTo(HashSet()) { it.id } } else emptyMap()), id)
     }
 
-    /** The person turned to another message. */
+    private fun show(r: Reading, id: String) { reading = r; read(r, id) }
+
+    /** The person turned to another conversation. */
     fun turnedTo(r: Reading, page: Int) {
         if (reading !== r) return // already closing
-        read(r.ids[page])
+        read(r, r.ids[page])
         if (page >= r.ids.size - 5 && !r.inSearch) loadMore()
     }
 
-    private fun read(id: String) {
-        store.email(id)?.takeIf { it.isUnread }?.let { mark(listOf(it), "\$seen", true) }
+    private fun read(r: Reading, id: String) {
+        val unread = messages(r, id).filter { it.isUnread }
+        r.fresh[id] = r.fresh[id].orEmpty() + unread.map { it.id }
+        if (unread.isNotEmpty()) mark(unread, "\$seen", true)
+        if (repo.conversations) quietly { repo.engine.value?.openThread(id) }
     }
+
+    /** The messages on the page of a conversation, the oldest first. */
+    fun messages(r: Reading, id: String): List<Email> {
+        if (!repo.conversations) return listOfNotNull(store.email(id))
+        val boxes = store.mailboxes
+        val here = mailbox?.takeIf { it.role in Store.ASIDES && !r.inSearch }
+        val gone = boxes.filter { it.role == "trash" || it.role == "junk" }.mapTo(HashSet()) { it.id }
+        return store.thread(id).filter { e ->
+            if (here != null) here.id in e.mailboxIds else !gone.containsAll(e.mailboxIds) && (!e.isDraft || e.id in r.hits[id].orEmpty())
+        }
+    }
+
+    /** What archiving or deleting an open conversation is about: the same messages as in the list, so sent mail stays in Sent. */
+    fun subjects(r: Reading, id: String, mail: List<Email>): List<Email> =
+        mail.filter { mailbox?.id in it.mailboxIds }.ifEmpty { mail.filter { it.id in r.hits[id].orEmpty() } }.ifEmpty { mail.takeLast(1) }
+
+    /** Unread again means the newest message, or the whole conversation would come back. */
+    fun toggleRead(rows: List<Conversation>) {
+        val unread = rows.flatMap { it.mail }.filter { it.isUnread }
+        if (unread.isNotEmpty()) mark(unread, "\$seen", true) else mark(rows.map { it.newest }, "\$seen", false)
+    }
+
+    /** One star is enough for a conversation. Taking it away takes them all. */
+    fun star(rows: List<Conversation>, on: Boolean) =
+        if (on) mark(rows.filterNot { it.isStarred }.map { it.newest }, "\$flagged", true) else mark(rows.flatMap { it.mail }.filter { it.isStarred }, "\$flagged", false)
 
     /** The attached PDF on screen. */
     var pdf by mutableStateOf<Attachment?>(null)
@@ -202,7 +258,9 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
     fun openFromOutside(id: String) {
         showSettings = false
         pdf = null
-        if (store.email(id) != null) open(id)
+        val e = store.email(id) ?: return
+        val key = if (repo.conversations) e.threadId else id
+        show(Reading.of(key, rows.map { it.id }, false, mapOf(key to setOf(id))), key)
     }
 
     private fun perform(op: MailOp, mail: List<Email>) = viewModelScope.launch(Dispatchers.IO) { repo.perform(op, mail.map { it.id }) }
@@ -225,12 +283,41 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Folders with a job of their own, like Inbox or Trash, are not labels. */
     val labels get() = mailboxes.filter { it.role == null }
-    fun label(e: Email, label: Mailbox, on: Boolean) { viewModelScope.launch(Dispatchers.IO) { repo.label(e.id, label.id, on) } }
+    fun label(mail: List<Email>, label: Mailbox, on: Boolean) { viewModelScope.launch(Dispatchers.IO) { mail.forEach { repo.label(it.id, label.id, on) } } }
 
     fun box(role: String) = mailboxes.firstOrNull { it.role == role }
     fun archive(mail: List<Email>) = box("archive")?.let { move(mail, it) } ?: notices.trySend(Notice("This account has no Archive folder."))
     fun trash(mail: List<Email>) = box("trash")?.let { move(mail, it) } ?: notices.trySend(Notice("This account has no Trash folder."))
     fun destroy(mail: List<Email>) { perform(MailOp.Destroy, mail) }
+
+    // Mailing lists
+
+    /** The senders whose lists were left since the app was started. */
+    var left by mutableStateOf(emptySet<String>())
+        private set
+    var leaving by mutableStateOf(false)
+        private set
+
+    fun addressFor(e: Email): Identity? = identities.firstOrNull { i -> (e.to + e.cc).any { it.email.equals(i.email, true) } } ?: identityFor(Draft())
+
+    fun unsubscribe(e: Email, way: Unsubscribe.Way, openPage: (Uri) -> Unit) {
+        val page = e.unsubscribe?.page?.toString()?.toUri()
+        if (way is Unsubscribe.Page) { page?.let(openPage); return }
+        if (leaving) return
+        leaving = true
+        viewModelScope.launch {
+            try {
+                if (identities.isEmpty()) { repo.engine.value?.loadIdentities(); identities = store.identities }
+                repo.unsubscribe(way, addressFor(e))
+                left = left + e.sender.email
+                notices.trySend(Notice(if (way is Unsubscribe.Mail) "Asked ${e.sender.display} to unsubscribe you" else "Unsubscribed from ${e.sender.display}"))
+            } catch (x: IOException) {
+                val silent = way is Unsubscribe.Click && (x is UnknownHostException || x is ConnectException || x is java.io.InterruptedIOException)
+                val text = "Could not unsubscribe. ${if (silent) "${way.url.host} did not answer." else explain(x)}"
+                notices.trySend(if (page != null) Notice(text, "Open page") { openPage(page) } else Notice(text))
+            } finally { leaving = false }
+        }
+    }
 
     // Writing
 
@@ -375,7 +462,7 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
     fun finishSignIn(answer: Uri) = signInStep { repo.finishSignIn(answer); identities = store.identities }
 
     fun signedOut() {
-        reading = null; pdf = null; showSettings = false; uploads.cancel(); uploads = Job(); waiting = null; draft = null; query = ""; results = emptyList(); emails = emptyList(); mailbox = null
+        reading = null; pdf = null; showSettings = false; uploads.cancel(); uploads = Job(); waiting = null; draft = null; query = ""; rows = emptyList(); hits = emptyList(); left = emptySet(); mailbox = null
         identities = emptyList(); favourites = 0; selected.value = null
     }
 

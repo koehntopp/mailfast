@@ -109,7 +109,7 @@ private fun Root(model: MailViewModel) {
     LaunchedEffect(Unit) {
         for (n in model.notices) {
             snackbar.currentSnackbarData?.dismiss()
-            if (snackbar.showSnackbar(n.text, if (n.undo != null) "Undo" else null, duration = SnackbarDuration.Short) == SnackbarResult.ActionPerformed) n.undo?.invoke()
+            if (snackbar.showSnackbar(n.text, if (n.undo != null) n.action else null, duration = SnackbarDuration.Short) == SnackbarResult.ActionPerformed) n.undo?.invoke()
         }
     }
     val withPictures by model.repo.senderPictures.collectAsStateWithLifecycle()

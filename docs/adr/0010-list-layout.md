@@ -21,8 +21,8 @@ folder are fetched, whatever their age, because a list of only recent stars woul
 
 ## Consequences
 
-A starred message appears once, in the top group, not again by date. There is no conversation view; each message is its own row.
+A starred message appears once, in the top group, not again by date. Messages that belong together share a row since [ADR 29](0029-conversations.md).
 
 ## Look at this again when
 
-Someone asks for conversations. That changes the list, the cache and the notifications together.
+The dropdown is no longer enough to find a folder.

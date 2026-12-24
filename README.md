@@ -3,7 +3,8 @@
 MailFast is a mail app for Fastmail on an Android phone. Open it and the inbox is there, because the mail came while the phone
 lay in your pocket. A mail app should not make you watch a spinner.
 
-It reads and sends mail, searches, archives, stars, and keeps starred messages at the top of the list. It works with Fastmail
+It reads and sends mail, searches, archives, stars, and keeps starred messages at the top of the list. A message and its replies
+share one row and one page. It works with Fastmail
 and nothing else. It needs Android 10 or later. There is no server of its own between the phone and Fastmail.
 
 <p>
@@ -27,6 +28,7 @@ Most of the screen explains itself. These things do not.
 <p>
   <img src="docs/screenshots/swipe.png" width="24%" alt="A row of the list pulled to the left, with the archive sign on green behind it">
   <img src="docs/screenshots/select.png" width="24%" alt="Two messages selected, with square boxes and a bar of actions at the bottom">
+  <img src="docs/screenshots/conversation.png" width="24%" alt="A conversation: three folded messages, and the newest one open below them">
   <img src="docs/screenshots/turn.png" width="24%" alt="One message sliding out to the left and the next one coming in">
 </p>
 
@@ -46,8 +48,10 @@ In an open message:
 
 | Do this | and this happens |
 | --- | --- |
-| Swipe left or right | The next or the previous message in the list opens. After a search, it is the next or previous result. |
-| Tap the sender | All the addresses appear: to, copy and reply. |
+| Tap a folded message | It opens. In a conversation the newest message and the unread ones are open already. Tap the sender to fold one again. |
+| Swipe left or right | The next or the previous conversation in the list opens. After a search, it is the next or previous result. |
+| Tap the sender | All the addresses appear: to, copy and reply. In a conversation they are in the menu next to the date. |
+| Tap "Unsubscribe" under the date | The app tells you how it will take you off the mailing list, and does it if you agree. Only mail that says how to leave has this. |
 | Pinch a message with a layout of its own | It zooms. A finger then moves around in it; to turn to another message, zoom out or swipe on the sender's line. |
 | Tap the first page of a PDF | The whole file opens. |
 
@@ -112,8 +116,8 @@ If you do not want Gravatar to know, turn off "Sender pictures" in the settings.
 
 ## Privacy
 
-Your mail goes from Fastmail to your phone and nowhere else. There are no adverts and no tracking, and the author gets no data from the app. Three things leave the phone besides your
-mail: the hashes sent to Gravatar, the requests for website icons, and the pictures in a message, which are loaded only if you ask for them. Signing out deletes
+Your mail goes from Fastmail to your phone and nowhere else. There are no adverts and no tracking, and the author gets no data from the app. Four things leave the phone besides your
+mail: the hashes sent to Gravatar, the requests for website icons, the pictures in a message, which are loaded only if you ask for them, and the request to leave a mailing list, if you confirm it. Signing out deletes
 the mail stored on the phone.
 
 ## Build
@@ -139,7 +143,7 @@ on a local disk:
 
     ./gradlew :app:testDebugUnitTest
 
-The 32 tests run the real sync code against `tools/mock_jmap.py`, a small mail server that needs `python3`. The same server lets
+The 37 tests run the real sync code against `tools/mock_jmap.py`, a small mail server that needs `python3`. The same server lets
 you try the app without an account:
 
 1. Run `python3 tools/mock_jmap.py`.

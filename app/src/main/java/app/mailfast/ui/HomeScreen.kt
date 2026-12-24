@@ -62,6 +62,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.mailfast.MailViewModel
 import app.mailfast.R
+import app.mailfast.core.Conversation
 import app.mailfast.core.Email
 import app.mailfast.core.Mailbox
 import kotlinx.coroutines.launch
@@ -85,7 +86,7 @@ fun HomeScreen(model: MailViewModel) {
     val context = LocalContext.current
     val list = rememberLazyListState()
     val inSearch = model.query.isNotEmpty()
-    val shown = if (inSearch) model.results else model.emails
+    val shown = if (inSearch) model.results else model.rows
     val rejected by model.repo.signInExpired.collectAsState()
     val inTrash = model.mailbox?.role == "trash" && !inSearch
     val outgoing = !inSearch && (model.mailbox?.role == "sent" || model.mailbox?.role == "drafts")
@@ -114,21 +115,21 @@ fun HomeScreen(model: MailViewModel) {
     val newest = shown.firstOrNull()?.id
     LaunchedEffect(newest) { if (list.firstVisibleItemIndex <= 2 && !list.isScrollInProgress) list.scrollToItem(0) }
     val nearEnd by remember { derivedStateOf { (list.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0) > list.layoutInfo.totalItemsCount - 15 } }
-    LaunchedEffect(nearEnd, model.emails.size) { if (nearEnd && !inSearch) model.loadMore() }
+    LaunchedEffect(nearEnd, model.loadedTo) { if (nearEnd && !inSearch) model.loadMore() }
 
-    val row: @Composable LazyItemScope.(Email) -> Unit = { e ->
+    val row: @Composable LazyItemScope.(Conversation) -> Unit = { c ->
         SwipeRow(
-            enabled = !editing, unread = e.isUnread, inArchive = model.mailbox?.role == "archive" || inTrash,
-            onRead = { model.mark(listOf(e), "\$seen", e.isUnread) },
-            onArchive = { if (inTrash) delete(listOf(e)) else if (model.mailbox?.role == "archive") model.trash(listOf(e)) else model.archive(listOf(e)) },
+            enabled = !editing, unread = c.isUnread, inArchive = model.mailbox?.role == "archive" || inTrash,
+            onRead = { model.toggleRead(listOf(c)) },
+            onArchive = { if (inTrash) delete(c.mail) else if (model.mailbox?.role == "archive") model.trash(c.mail) else model.archive(c.mail) },
             modifier = Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null),
         ) {
-            EmailRow(e, e.labels(model.mailboxes, model.mailbox?.id.takeIf { !inSearch }), outgoing, editing, e.id in chosen,
+            EmailRow(c, c.mail.flatMap { it.labels(model.mailboxes, model.mailbox?.id.takeIf { !inSearch }) }.distinctBy { it.id }, outgoing, editing, c.id in chosen,
                 onClick = {
-                    if (editing) chosen = if (e.id in chosen) chosen - e.id else chosen + e.id
-                    else { focus.clearFocus(); model.open(e.id) }
+                    if (editing) chosen = if (c.id in chosen) chosen - c.id else chosen + c.id
+                    else { focus.clearFocus(); model.open(c.id) }
                 },
-                onLongClick = { chosen = chosen + e.id })
+                onLongClick = { chosen = chosen + c.id })
         }
     }
 
@@ -177,7 +178,7 @@ fun HomeScreen(model: MailViewModel) {
 
     if (folders) FolderSheet(model.mailboxes, model.mailbox?.id, "Folders", { folders = false }) { stopEditing(); model.select(it) }
     if (movePicker) FolderSheet(model.mailboxes, model.mailbox?.id, "Move to", { movePicker = false }) { box ->
-        model.move(shown.filter { it.id in chosen }, box); stopEditing()
+        model.move(shown.filter { it.id in chosen }.flatMap { it.mail }, box); stopEditing()
     }
     confirmDelete?.let { mail ->
         ConfirmDelete(mail.size, { confirmDelete = null }) { model.destroy(mail); stopEditing() }
@@ -253,17 +254,18 @@ private fun GroupTitle(title: String) = Text(
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun EmailRow(e: Email, labels: List<Mailbox>, outgoing: Boolean, editing: Boolean, chosen: Boolean, onClick: () -> Unit, onLongClick: () -> Unit) {
+private fun EmailRow(c: Conversation, labels: List<Mailbox>, outgoing: Boolean, editing: Boolean, chosen: Boolean, onClick: () -> Unit, onLongClick: () -> Unit) {
     val p = palette
+    val e = c.newest
     val person = if (outgoing) e.to.firstOrNull() ?: e.sender else e.sender
-    val who = if (outgoing && e.to.isNotEmpty()) "To: " + e.to.joinToString { it.display } else e.sender.display
+    val who = if (outgoing && e.to.isNotEmpty()) "To: " + e.to.joinToString { it.display } else c.mail.map { it.sender.first }.distinct().let { all -> if (all.size == 1) e.sender.display else all.joinToString() }
     val bar = senderColor(person)
-    val ink = if (e.isUnread) p.text else p.read
-    val weight = if (e.isUnread) FontWeight.SemiBold else FontWeight.Normal
+    val ink = if (c.isUnread) p.text else p.read
+    val weight = if (c.isUnread) FontWeight.SemiBold else FontWeight.Normal
     Row(
         Modifier.fillMaxWidth().background(p.background).padding(horizontal = 8.dp).clip(RoundedCornerShape(12.dp)).background(if (chosen) p.field else p.background)
             .combinedClickable(onLongClickLabel = "Select", onLongClick = onLongClick, onClick = onClick)
-            .semantics { if (editing) selected = chosen; if (e.isUnread) stateDescription = "Unread" }
+            .semantics { if (editing) selected = chosen; if (c.isUnread) stateDescription = "Unread" }
             .padding(horizontal = 8.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -273,16 +275,17 @@ private fun EmailRow(e: Email, labels: List<Mailbox>, outgoing: Boolean, editing
                 Avatar(person, 24.dp, brand = if (outgoing) null else e.brand, site = if (outgoing) null else e.site)
                 Row(Modifier.weight(1f).padding(start = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(who, Modifier.weight(1f, false), color = ink, fontSize = 16.sp, lineHeight = 21.sp, fontWeight = weight, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (c.size > 1) Text("${c.size}", Modifier.semantics { contentDescription = "${c.size} messages" }, p.secondary, fontSize = 13.sp, lineHeight = 18.sp)
                     if (e.isMuted) Icon(Icons.AutoMirrored.Filled.VolumeOff, "Muted", Modifier.size(15.dp), p.faint)
                     if (e.isAnswered) Icon(Icons.AutoMirrored.Filled.Reply, "Answered", Modifier.size(16.dp), p.faint)
                 }
-                if (e.hasAttachment) Icon(Icons.Default.AttachFile, "Has attachment", Modifier.padding(start = 6.dp).size(16.dp), p.faint)
-                if (e.isUnread) Box(Modifier.padding(start = 8.dp).size(9.dp).background(p.accent, CircleShape))
-                Text(shortDate(e.receivedAt), Modifier.padding(start = 7.dp), color = if (e.isUnread) p.text else p.secondary, fontSize = 14.sp, lineHeight = 18.sp, maxLines = 1)
+                if (c.mail.any { it.hasAttachment }) Icon(Icons.Default.AttachFile, "Has attachment", Modifier.padding(start = 6.dp).size(16.dp), p.faint)
+                if (c.isUnread) Box(Modifier.padding(start = 8.dp).size(9.dp).background(p.accent, CircleShape))
+                Text(shortDate(e.receivedAt), Modifier.padding(start = 7.dp), color = if (c.isUnread) p.text else p.secondary, fontSize = 14.sp, lineHeight = 18.sp, maxLines = 1)
             }
             Row(Modifier.padding(top = 1.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(e.displaySubject, Modifier.weight(1f), color = ink, fontSize = 15.5.sp, lineHeight = 20.sp, fontWeight = weight, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                if (e.isStarred) Icon(Icons.Default.Star, "Starred", Modifier.padding(start = 6.dp).size(17.dp), p.star)
+                if (c.isStarred) Icon(Icons.Default.Star, "Starred", Modifier.padding(start = 6.dp).size(17.dp), p.star)
             }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                 Text(e.preview.ifEmpty { " " }, Modifier.weight(1f), color = p.secondary, fontSize = 15.sp, lineHeight = 20.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -294,7 +297,7 @@ private fun EmailRow(e: Email, labels: List<Mailbox>, outgoing: Boolean, editing
 }
 
 @Composable
-private fun shortDate(millis: Long): String {
+internal fun shortDate(millis: Long): String {
     val context = LocalContext.current
     val time = Instant.ofEpochMilli(millis).atZone(ZoneId.systemDefault())
     val today = LocalDate.now()
@@ -345,17 +348,18 @@ private fun SwipeRow(
 }
 
 @Composable
-private fun EditBar(mail: List<Email>, model: MailViewModel, onMove: () -> Unit, onDelete: (List<Email>) -> Unit, done: () -> Unit) {
+private fun EditBar(rows: List<Conversation>, model: MailViewModel, onMove: () -> Unit, onDelete: (List<Email>) -> Unit, done: () -> Unit) {
+    val mail = rows.flatMap { it.mail }
     val any = mail.isNotEmpty()
     val unread = mail.any { it.isUnread }
-    val star = mail.any { !it.isStarred }
+    val star = rows.any { !it.isStarred }
     Column(Modifier.background(palette.background)) {
         HorizontalDivider(thickness = 0.7.dp, color = palette.line)
         Row(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.navigationBars).height(60.dp), Arrangement.SpaceEvenly, Alignment.CenterVertically) {
             val tint = if (any) palette.accent else palette.faint
             @Composable fun action(icon: ImageVector, label: String, run: () -> Unit) = IconButton(run, enabled = any) { Icon(icon, label, tint = tint) }
-            action(if (unread || !any) Icons.Outlined.Drafts else Icons.Outlined.MarkEmailUnread, if (unread) "Mark as read" else "Mark as unread") { model.mark(mail, "\$seen", unread); done() }
-            action(if (star || !any) Icons.Outlined.StarOutline else Icons.Default.Star, if (star) "Star" else "Remove star") { model.mark(mail, "\$flagged", star); done() }
+            action(if (unread || !any) Icons.Outlined.Drafts else Icons.Outlined.MarkEmailUnread, if (unread) "Mark as read" else "Mark as unread") { model.toggleRead(rows); done() }
+            action(if (star || !any) Icons.Outlined.StarOutline else Icons.Default.Star, if (star) "Star" else "Remove star") { model.star(rows, star); done() }
             action(Icons.Outlined.Archive, "Archive") { model.archive(mail); done() }
             action(Icons.AutoMirrored.Outlined.DriveFileMove, "Move", onMove)
             action(Icons.Outlined.Delete, "Delete") { onDelete(mail); if (model.mailbox?.role != "trash") done() }
