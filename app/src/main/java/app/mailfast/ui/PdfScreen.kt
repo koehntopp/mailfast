@@ -72,10 +72,11 @@ fun PdfCard(model: MailViewModel, a: Attachment, otherwise: @Composable () -> Un
         Box(Modifier.fillMaxWidth().height(190.dp).padding(start = 1.dp, top = 1.dp, end = 1.dp).clip(RoundedCornerShape(topStart = 9.dp, topEnd = 9.dp)).background(if (preview == null) palette.field else Color.White)) {
             preview?.let { Image(it.image, "First page", Modifier.fillMaxSize(), Alignment.TopCenter, ContentScale.FillWidth) }
         }
-        Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Outlined.PictureAsPdf, null, Modifier.size(20.dp), palette.accent)
             Text(a.name, Modifier.weight(1f).padding(horizontal = 10.dp), palette.text, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             preview?.let { Text(if (it.pages == 1) "1 page" else "${it.pages} pages", color = palette.secondary, fontSize = 13.sp) }
+            DownloadButton(model, a)
         }
     }
 }
@@ -149,6 +150,7 @@ fun PdfScreen(model: MailViewModel, a: Attachment) {
                     document?.let { Text("Page ${viewer.firstVisiblePage + 1} of ${it.pageCount}", color = palette.secondary, fontSize = 13.sp) }
                 }
                 if (document != null) BarButton(Icons.Outlined.Search, "Find") { searching = true }
+                DownloadButton(model, a, inBar = true)
                 BarButton(Icons.AutoMirrored.Outlined.OpenInNew, "Open in another app") {
                     scope.launch {
                         try { openAttachment(context, model, a) } catch (e: IOException) { model.notices.trySend(Notice(MailViewModel.explain(e))) }

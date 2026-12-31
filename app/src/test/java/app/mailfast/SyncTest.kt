@@ -147,6 +147,24 @@ class SyncTest {
         assertFalse(attachments.isHere(all[0]))
     }
 
+    @Test fun attachmentsAreSavedToDownloads() = runBlocking {
+        engine.sync()
+        http("/ctl/deliver", JSONObject().put("name", "A").put("email", "a@example.com").put("subject", "Keep").put("text", "Hi").put("files", JSONArray(listOf(
+            JSONObject().put("name", "notes.txt").put("type", "text/plain").put("size", 5).put("data", "aGVsbG8=")))))
+        engine.sync()
+        val a = store.body(inbox().first { it.subject == "Keep" }.id)!!.listed.single()
+        val context = ApplicationProvider.getApplicationContext<Application>()
+        val attachments = Attachments(context)
+        val name = attachments.save(engine.client, a)
+        assertTrue(name, name.startsWith("notes"))
+        val resolver = context.contentResolver
+        val saved = resolver.query(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, arrayOf(android.provider.MediaStore.Downloads._ID, android.provider.MediaStore.Downloads.DISPLAY_NAME), null, null, null)!!.use { c ->
+            buildList { while (c.moveToNext()) if (c.getString(1) == name) add(android.content.ContentUris.withAppendedId(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, c.getLong(0))) }
+        }.single()
+        assertEquals("hello", resolver.openInputStream(saved)!!.use { it.readBytes().decodeToString() })
+        attachments.clear()
+    }
+
     @Test fun sharesBecomeDraftsButNeverWithOurOwnFiles() {
         val context = ApplicationProvider.getApplicationContext<Application>()
         val own = context.packageName

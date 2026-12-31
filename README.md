@@ -57,6 +57,7 @@ In an open message:
 | Tap "Unsubscribe" under the date | The app tells you how it will take you off the mailing list, and does it if you agree. Only mail that says how to leave has this. |
 | Pinch a message with a layout of its own | It zooms. A finger then moves around in it; to turn to another message, zoom out or swipe on the sender's line. |
 | Tap the first page of a PDF | The whole file opens. |
+| Tap the download arrow next to an attachment | The file is saved to the phone's Downloads folder. A name already taken there gets a number. |
 
 After you archive, move or delete a message, "Undo" stands at the bottom for a few seconds. It cannot bring back what you deleted from the trash.
 
@@ -146,7 +147,7 @@ on a local disk:
 
     ./gradlew :app:testDebugUnitTest
 
-The 41 tests run the real sync code against `tools/mock_jmap.py`, a small mail server that needs `python3`. The same server lets
+The 42 tests run the real sync code against `tools/mock_jmap.py`, a small mail server that needs `python3`. The same server lets
 you try the app without an account:
 
 1. Run `python3 tools/mock_jmap.py`.

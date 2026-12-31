@@ -381,12 +381,32 @@ private fun AttachmentRow(model: MailViewModel, a: Attachment) {
                     catch (_: ActivityNotFoundException) { model.notices.trySend(app.mailfast.Notice("No app on this phone can open this file.")) }
                     finally { busy = false }
                 }
-            }.padding(12.dp),
+            }.padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (busy) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp) else Icon(Icons.Outlined.AttachFile, null, Modifier.size(20.dp), palette.accent)
         Text(a.name, Modifier.weight(1f).padding(horizontal = 10.dp), palette.text, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Text(Formatter.formatShortFileSize(context, a.size), color = palette.secondary, fontSize = 13.sp)
+        DownloadButton(model, a)
+    }
+}
+
+/** Saves the attachment to the phone's Downloads folder. */
+@Composable
+fun DownloadButton(model: MailViewModel, a: Attachment, inBar: Boolean = false) {
+    val scope = rememberCoroutineScope()
+    var saving by remember { mutableStateOf(false) }
+    Box(Modifier.padding(start = if (inBar) 0.dp else 4.dp).size(if (inBar) 48.dp else 40.dp), Alignment.Center) {
+        if (saving) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+        else IconButton({
+            val client = model.repo.engine.value?.client ?: return@IconButton
+            scope.launch {
+                saving = true
+                try { model.notices.trySend(app.mailfast.Notice("Saved to Downloads as ${model.repo.attachments.save(client, a)}")) }
+                catch (e: IOException) { model.notices.trySend(app.mailfast.Notice("Could not save the file. ${MailViewModel.explain(e)}")) }
+                finally { saving = false }
+            }
+        }) { Icon(Icons.Outlined.FileDownload, "Download ${a.name}", Modifier.size(if (inBar) 24.dp else 20.dp), palette.accent) }
     }
 }
 

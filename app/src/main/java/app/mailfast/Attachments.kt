@@ -1,5 +1,6 @@
 package app.mailfast
 
+import android.content.ContentValues
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -8,6 +9,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.os.ext.SdkExtensions
+import android.provider.MediaStore
 import android.util.Size
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -97,6 +99,31 @@ class Attachments(private val context: Context) {
                     Preview(image.asImageBitmap(), doc.pageCount)
                 }
             } catch (e: CancellationException) { ensureActive(); null } catch (_: Exception) { null } // a strange file must not stop the message
+        }
+    }
+
+    /**
+     * Copies the file into the phone's Downloads folder, where other apps and the Files app find it. Android 10 needs no permission
+     * for this, and it picks a new name if one is taken. Returns the name the file got.
+     */
+    suspend fun save(client: JmapClient, a: Attachment): String {
+        val source = file(client, a)
+        return withContext(Dispatchers.IO) {
+            val resolver = context.contentResolver
+            val values = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, source.name)
+                put(MediaStore.Downloads.MIME_TYPE, if (isPdf(a)) "application/pdf" else a.type.ifBlank { "application/octet-stream" })
+                put(MediaStore.Downloads.IS_PENDING, 1) // hidden from other apps until it is complete
+            }
+            val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: throw IOException("The file could not be saved.")
+            try {
+                (resolver.openOutputStream(uri) ?: throw IOException("The file could not be saved.")).use { out -> source.inputStream().use { it.copyTo(out) } }
+                resolver.update(uri, ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }, null, null)
+            } catch (e: Throwable) {
+                resolver.delete(uri, null, null) // no half file left in Downloads
+                throw if (e is RuntimeException && e !is CancellationException) IOException("The file could not be saved.", e) else e
+            }
+            resolver.query(uri, arrayOf(MediaStore.Downloads.DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null } ?: source.name
         }
     }
 
