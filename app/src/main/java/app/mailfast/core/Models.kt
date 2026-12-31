@@ -198,6 +198,11 @@ fun String.htmlToText(): String = replace(Regex("(?is)<(style|script|head)\\b.*?
     .replace("&nbsp;", " ").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'").replace("&amp;", "&")
     .replace(Regex(" *\\n *"), "\n").replace(Regex("\\n{3,}"), "\n\n").trim()
 
+/** The address a message goes out from: the one [picked] for it, else the [default] chosen in the settings, else the account's own, else the first there is. */
+fun senderFor(identities: List<Identity>, picked: String?, default: String?, username: String): Identity? =
+    identities.firstOrNull { it.id == picked } ?: identities.firstOrNull { it.id == default }
+        ?: identities.firstOrNull { it.email.equals(username, true) } ?: identities.firstOrNull()
+
 data class Identity(val id: String, val name: String, val email: String) {
     fun json(): JSONObject = JSONObject().put("id", id).put("name", name).put("email", email)
 

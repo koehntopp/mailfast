@@ -40,6 +40,7 @@ import app.mailfast.Notice
 import app.mailfast.R
 import app.mailfast.background.Notifications
 import app.mailfast.batteryRequest
+import app.mailfast.core.senderFor
 import kotlinx.coroutines.launch
 
 @Composable
@@ -51,6 +52,10 @@ fun SettingsScreen(model: MailViewModel) {
     var images by remember { mutableStateOf(repo.remoteImages) }
     var favourites by remember { mutableStateOf(repo.favouritesFirst) }
     var conversations by remember { mutableStateOf(repo.conversations) }
+    var sender by remember { mutableStateOf(repo.defaultSender) }
+    var replyFromReceived by remember { mutableStateOf(repo.replyFromReceived) }
+    var senderMenu by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { model.loadIdentities() }
     val pictures by repo.senderPictures.collectAsState()
     val dot by repo.unreadDot.collectAsState()
     var free by remember { mutableStateOf(true) }
@@ -94,6 +99,16 @@ fun SettingsScreen(model: MailViewModel) {
         }
         Item("Notifications", "Sounds, and what Android shows", true) {
             context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
+        }
+        if (model.identities.size > 1) {
+            Section("Sending")
+            Box {
+                Item("Default sender", senderFor(model.identities, null, sender, repo.username)?.email.orEmpty() + ". New mail and forwards go out from it.", true) { senderMenu = true }
+                DropdownMenu(senderMenu, { senderMenu = false }, Modifier.padding(start = 16.dp)) {
+                    model.identities.forEach { i -> DropdownMenuItem({ Text(i.email) }, { senderMenu = false; sender = i.id; repo.defaultSender = i.id }) }
+                }
+            }
+            Toggle("Reply from the address it was sent to", "When off, replies go out from the default sender too.", replyFromReceived) { replyFromReceived = it; repo.replyFromReceived = it }
         }
         Section("Reading")
         Toggle("Always show remote images", "Senders can use images to see when you open their mail.", images) { images = it; repo.remoteImages = it }

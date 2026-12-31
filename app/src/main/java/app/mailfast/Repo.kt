@@ -72,6 +72,14 @@ class Repo(private val context: Context) {
     var conversations: Boolean
         get() = prefs.getBoolean("conversations", true)
         set(v) { prefs.edit { putBoolean("conversations", v) }; version.update { it + 1 }; if (v) syncSoon() }
+    /** The identity new mail goes out from, or null for the address of the account. */
+    var defaultSender: String?
+        get() = prefs.getString("defaultSender", null)
+        set(v) = prefs.edit { putString("defaultSender", v) }
+    /** Whether a reply goes out from the address the message was sent to, rather than the default. */
+    var replyFromReceived: Boolean
+        get() = prefs.getBoolean("replyFromReceived", true)
+        set(v) = prefs.edit { putBoolean("replyFromReceived", v) }
     val unreadDot = MutableStateFlow(prefs.getBoolean("unreadDot", true))
     fun setUnreadDot(on: Boolean) { prefs.edit { putBoolean("unreadDot", on) }; unreadDot.value = on }
 
@@ -277,6 +285,7 @@ class Repo(private val context: Context) {
         if (leaving != null) scope.launch { leaving.client.auth.revoke() } // tells Fastmail to forget this phone
         delay(300) // lets a running request notice before its data goes away
         store.wipe()
+        defaultSender = null // its id belongs to this account
         avatars.clear()
         attachments.clear()
         version.update { it + 1 }

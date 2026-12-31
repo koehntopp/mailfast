@@ -18,6 +18,7 @@ import app.mailfast.core.MailOp
 import app.mailfast.core.Mailbox
 import app.mailfast.core.Store
 import app.mailfast.core.Unsubscribe
+import app.mailfast.core.senderFor
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -371,13 +372,13 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
     fun compose(d: Draft = Draft()) {
         untouched = d
         edit(d)
-        quietly { repo.engine.value?.loadIdentities(); identities = store.identities }
+        loadIdentities()
     }
 
     fun reply(e: Email, all: Boolean) {
         val own = identities.map { it.email.lowercase() }.toSet() + repo.username.lowercase()
         val received = e.to + e.cc
-        val mine = identities.firstOrNull { i -> received.any { it.email.equals(i.email, true) } }
+        val mine = if (repo.replyFromReceived) identities.firstOrNull { i -> received.any { it.email.equals(i.email, true) } } else null
         val fromMe = e.sender.email.lowercase() in own
         val to = if (fromMe) e.to else e.replyTo.ifEmpty { e.from }
         val taken = own + to.map { it.email.lowercase() }
@@ -403,8 +404,10 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun prefixed(prefix: String, subject: String) = if (subject.startsWith(prefix, ignoreCase = true)) subject else "$prefix $subject"
 
-    fun identityFor(d: Draft): Identity? = identities.firstOrNull { it.id == d.identityId }
-        ?: identities.firstOrNull { it.email.equals(repo.username, true) } ?: identities.firstOrNull()
+    fun identityFor(d: Draft): Identity? = senderFor(identities, d.identityId, repo.defaultSender, repo.username)
+
+    /** Fetches the addresses this account may send from, for the settings. */
+    fun loadIdentities() = quietly { repo.engine.value?.loadIdentities(); identities = store.identities }
 
     fun send() {
         val d = draft ?: return

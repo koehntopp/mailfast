@@ -465,6 +465,18 @@ class SyncTest {
         assertTrue(store.list("dr").isEmpty())
     }
 
+    @Test fun senderIsPickedThenDefaultThenAccount() {
+        val account = Identity("I1", "Demo", "demo@example.com")
+        val alias = Identity("I2", "Demo", "alias@example.com")
+        val all = listOf(alias, account)
+        assertEquals(account, senderFor(all, null, null, "Demo@example.com"))
+        assertEquals(alias, senderFor(all, null, "I2", "demo@example.com"))
+        assertEquals(account, senderFor(all, "I1", "I2", "demo@example.com"))
+        assertEquals(account, senderFor(all, null, "gone", "demo@example.com"))
+        assertEquals(alias, senderFor(all, null, null, "other@example.com"))
+        assertNull(senderFor(emptyList(), null, "I2", "demo@example.com"))
+    }
+
     @Test fun pushReportsNewMail() = runBlocking {
         engine.sync()
         val connected = CompletableDeferred<Unit>()
